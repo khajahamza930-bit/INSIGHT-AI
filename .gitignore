@@ -25,3 +25,6 @@ models/*.pkl
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local maintenance backups
+backups/
