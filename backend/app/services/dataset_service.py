@@ -98,6 +98,183 @@ def get_preview(dataset_id: str, limit: int = 10) -> dict:
     }
 
 
+
+def get_eda_report(dataset_id: str) -> dict:
+    """Generate descriptive statistics and automated dataset insights."""
+    import math
+
+    dataframe = load_dataset(dataset_id)
+    row_count, column_count = dataframe.shape
+
+    total_cells = row_count * column_count
+    missing_total = int(dataframe.isna().sum().sum())
+    duplicate_total = int(dataframe.duplicated().sum())
+
+    def safe_number(value):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) else None
+
+    column_reports = []
+    outlier_total = 0
+    numeric_frame = dataframe.select_dtypes(include="number")
+    numeric_names = [str(column) for column in numeric_frame.columns]
+
+    for column in dataframe.columns:
+        series = dataframe[column]
+        missing_count = int(series.isna().sum())
+
+        report = {
+            "name": str(column),
+            "dtype": str(series.dtype),
+            "missing_count": missing_count,
+            "missing_percentage": round(
+                missing_count / row_count * 100, 2
+            ) if row_count else 0.0,
+            "unique_values": int(series.nunique(dropna=True)),
+        }
+
+        if pd.api.types.is_numeric_dtype(series):
+            values = pd.to_numeric(series, errors="coerce")
+            values = values[values.map(math.isfinite)]
+
+            q1 = values.quantile(0.25) if not values.empty else None
+            median = values.median() if not values.empty else None
+            q3 = values.quantile(0.75) if not values.empty else None
+            iqr = q3 - q1 if q1 is not None and q3 is not None else None
+
+            outlier_count = 0
+            if iqr is not None and iqr > 0:
+                lower_bound = q1 - 1.5 * iqr
+                upper_bound = q3 + 1.5 * iqr
+                outlier_count = int(
+                    ((values < lower_bound) | (values > upper_bound)).sum()
+                )
+
+            outlier_total += outlier_count
+
+            report["numeric"] = {
+                "mean": safe_number(values.mean()) if not values.empty else None,
+                "median": safe_number(median),
+                "standard_deviation": safe_number(values.std()),
+                "minimum": safe_number(values.min()) if not values.empty else None,
+                "maximum": safe_number(values.max()) if not values.empty else None,
+                "q1": safe_number(q1),
+                "q3": safe_number(q3),
+                "iqr": safe_number(iqr),
+                "outlier_count": outlier_count,
+                "outlier_percentage": round(
+                    outlier_count / len(values) * 100, 2
+                ) if len(values) else 0.0,
+            }
+        else:
+            top_values = series.value_counts(dropna=True).head(5)
+            report["categorical"] = {
+                "top_values": [
+                    {"value": str(value), "count": int(count)}
+                    for value, count in top_values.items()
+                ]
+            }
+
+        column_reports.append(report)
+
+    correlations = []
+
+    if len(numeric_names) >= 2:
+        correlation_matrix = numeric_frame.corr()
+
+        for first_index, first_column in enumerate(numeric_names):
+            for second_column in numeric_names[first_index + 1:]:
+                value = safe_number(
+                    correlation_matrix.loc[first_column, second_column]
+                )
+
+                if value is not None and abs(value) >= 0.7:
+                    correlations.append({
+                        "column_a": first_column,
+                        "column_b": second_column,
+                        "correlation": round(value, 4),
+                        "strength": "strong",
+                    })
+
+    insights = []
+
+    if missing_total:
+        insights.append({
+            "type": "data_quality",
+            "title": "Missing values detected",
+            "description": (
+                f"The dataset contains {missing_total} missing cells. "
+                "Consider reviewing how these values should be handled."
+            ),
+        })
+
+    if duplicate_total:
+        insights.append({
+            "type": "data_quality",
+            "title": "Duplicate rows detected",
+            "description": (
+                f"The dataset contains {duplicate_total} duplicate rows."
+            ),
+        })
+
+    if outlier_total:
+        insights.append({
+            "type": "outlier",
+            "title": "Potential outliers detected",
+            "description": (
+                f"The IQR method identified {outlier_total} potential "
+                "outlier values across numeric columns."
+            ),
+        })
+
+    for item in correlations:
+        direction = "positive" if item["correlation"] > 0 else "negative"
+        insights.append({
+            "type": "correlation",
+            "title": "Strong correlation found",
+            "description": (
+                f"{item['column_a']} and {item['column_b']} have a "
+                f"strong {direction} correlation ({item['correlation']})."
+            ),
+        })
+
+    if not insights:
+        insights.append({
+            "type": "info",
+            "title": "No major issues detected",
+            "description": (
+                "The automated checks did not identify missing values, "
+                "duplicate rows, outliers, or strong correlations."
+            ),
+        })
+
+    return {
+        "dataset_id": dataset_id,
+        "overview": {
+            "rows": int(row_count),
+            "columns": int(column_count),
+            "total_cells": int(total_cells),
+            "total_missing_values": missing_total,
+            "missing_percentage": round(
+                missing_total / total_cells * 100, 2
+            ) if total_cells else 0.0,
+            "duplicate_rows": duplicate_total,
+            "duplicate_percentage": round(
+                duplicate_total / row_count * 100, 2
+            ) if row_count else 0.0,
+            "numeric_columns": len(numeric_names),
+            "categorical_columns": column_count - len(numeric_names),
+            "total_outliers": outlier_total,
+        },
+        "columns": column_reports,
+        "correlations": correlations,
+        "insights": insights,
+    }
+
+
 def get_summary(dataset_id: str) -> dict:
     dataframe = load_dataset(dataset_id)
 

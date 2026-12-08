@@ -39,6 +39,9 @@ function App() {
   const fileInputRef = useRef(null)
   const [dataset, setDataset] = useState(null)
   const [summary, setSummary] = useState(null)
+  const [edaReport, setEdaReport] = useState(null)
+  const [edaLoading, setEdaLoading] = useState(false)
+  const [edaError, setEdaError] = useState('')
   const [preview, setPreview] = useState(null)
   const [loading, setLoading] = useState(false)
   const [dragging, setDragging] = useState(false)
@@ -109,6 +112,29 @@ function App() {
     setPredictionResult(null)
     setPredictionError('')
     setSearch('')
+
+    setEdaReport(null)
+    setEdaError('')
+    setEdaLoading(true)
+
+    try {
+      const edaResponse = await fetch(
+        `${API_BASE}/datasets/${datasetInfo.dataset_id}/eda`,
+      )
+      const edaData = await edaResponse.json().catch(() => ({}))
+
+      if (!edaResponse.ok) {
+        throw new Error(edaData.detail || 'Automated analysis could not be loaded.')
+      }
+
+      setEdaReport(edaData)
+    } catch (edaLoadError) {
+      setEdaError(
+        edaLoadError.message || 'Could not load automated data analysis.',
+      )
+    } finally {
+      setEdaLoading(false)
+    }
   }
 
   async function handleUpload(selectedFile) {
@@ -266,6 +292,9 @@ function App() {
     setDataset(null)
     setSummary(null)
     setPreview(null)
+    setEdaReport(null)
+    setEdaLoading(false)
+    setEdaError('')
     setTargetColumn('')
     setModelResult(null)
     setTrainingError('')
@@ -726,6 +755,155 @@ function App() {
                   <strong>{summary.duplicate_rows.toLocaleString()}</strong>
                   <span className="stat-foot">Repeated records</span>
                 </div>
+              </section>
+
+              <section className="content-card eda-panel">
+                <div className="card-heading">
+                  <div>
+                    <h3><Sparkles size={19} /> Automated exploratory data analysis</h3>
+                    <p>Statistical summaries, relationships, and data-quality findings</p>
+                  </div>
+                  <span className="chart-badge">AUTO EDA</span>
+                </div>
+
+                {edaLoading && (
+                  <div className="eda-message">
+                    <LoaderCircle className="spin" size={18} />
+                    <span>Analysing your dataset...</span>
+                  </div>
+                )}
+
+                {edaError && (
+                  <div className="eda-message eda-error" role="alert">
+                    <AlertCircle size={17} />
+                    <span>{edaError}</span>
+                  </div>
+                )}
+
+                {edaReport && (
+                  <>
+                    <div className="eda-overview-grid">
+                      <div className="eda-stat">
+                        <span>Missing data</span>
+                        <strong>{Number(edaReport.overview.missing_percentage || 0).toFixed(2)}%</strong>
+                        <small>{edaReport.overview.total_missing_values} empty cells</small>
+                      </div>
+                      <div className="eda-stat">
+                        <span>Duplicate rows</span>
+                        <strong>{edaReport.overview.duplicate_rows.toLocaleString()}</strong>
+                        <small>{Number(edaReport.overview.duplicate_percentage || 0).toFixed(2)}% of records</small>
+                      </div>
+                      <div className="eda-stat">
+                        <span>Outliers detected</span>
+                        <strong>{edaReport.overview.total_outliers.toLocaleString()}</strong>
+                        <small>Across numeric columns</small>
+                      </div>
+                      <div className="eda-stat">
+                        <span>Column types</span>
+                        <strong>{edaReport.overview.numeric_columns} / {edaReport.overview.categorical_columns}</strong>
+                        <small>Numeric / categorical</small>
+                      </div>
+                    </div>
+
+                    <div className="eda-section">
+                      <div className="eda-section-heading">
+                        <h4>Automated insights</h4>
+                        <span>{edaReport.insights.length} findings</span>
+                      </div>
+
+                      {edaReport.insights.length > 0 ? (
+                        <div className="eda-insight-list">
+                          {edaReport.insights.map((insight, index) => (
+                            <div className="eda-insight" key={`${insight.type}-${index}`}>
+                              <span className="eda-insight-type">{insight.type.replaceAll('_', ' ')}</span>
+                              <div>
+                                <strong>{insight.title}</strong>
+                                <p>{insight.description}</p>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="eda-muted">No additional insights were generated.</p>
+                      )}
+                    </div>
+
+                    <div className="eda-section">
+                      <div className="eda-section-heading">
+                        <h4>Column statistics</h4>
+                        <span>{edaReport.columns.length} columns analysed</span>
+                      </div>
+
+                      <div className="eda-columns-grid">
+                        {edaReport.columns.map((column) => (
+                          <article className="eda-column-card" key={column.name}>
+                            <div className="eda-column-heading">
+                              <strong>{column.name}</strong>
+                              <span>{column.dtype}</span>
+                            </div>
+
+                            <div className="eda-column-meta">
+                              <span>{column.unique_values.toLocaleString()} unique values</span>
+                              <span>{column.missing_count.toLocaleString()} missing ({Number(column.missing_percentage || 0).toFixed(1)}%)</span>
+                            </div>
+
+                            {column.mean !== undefined && column.mean !== null ? (
+                              <div className="eda-stat-details">
+                                <div><span>Mean</span><strong>{Number(column.mean).toFixed(3)}</strong></div>
+                                <div><span>Median</span><strong>{Number(column.median).toFixed(3)}</strong></div>
+                                <div><span>Std. deviation</span><strong>{Number(column.standard_deviation).toFixed(3)}</strong></div>
+                                <div><span>Minimum</span><strong>{Number(column.minimum).toFixed(3)}</strong></div>
+                                <div><span>Maximum</span><strong>{Number(column.maximum).toFixed(3)}</strong></div>
+                                <div><span>IQR</span><strong>{Number(column.iqr).toFixed(3)}</strong></div>
+                                <div><span>Outliers</span><strong>{column.outlier_count.toLocaleString()} ({Number(column.outlier_percentage || 0).toFixed(1)}%)</strong></div>
+                              </div>
+                            ) : (
+                              <div className="eda-categories">
+                                <span>Most frequent values</span>
+                                {column.top_values?.length ? (
+                                  column.top_values.map((item, index) => (
+                                    <div key={`${column.name}-${index}`}>
+                                      <span>{String(item.value)}</span>
+                                      <strong>{item.count.toLocaleString()}</strong>
+                                    </div>
+                                  ))
+                                ) : (
+                                  <p className="eda-muted">No category values available.</p>
+                                )}
+                              </div>
+                            )}
+                          </article>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="eda-section">
+                      <div className="eda-section-heading">
+                        <h4>Strong correlations</h4>
+                        <span>{edaReport.correlations.length} relationships</span>
+                      </div>
+
+                      {edaReport.correlations.length > 0 ? (
+                        <div className="eda-correlations">
+                          {edaReport.correlations.map((item, index) => (
+                            <div className="eda-correlation" key={`${item.column_a}-${item.column_b}-${index}`}>
+                              <div>
+                                <strong>{item.column_a}</strong>
+                                <span>with</span>
+                                <strong>{item.column_b}</strong>
+                              </div>
+                              <span className="eda-correlation-value">
+                                {Number(item.correlation).toFixed(3)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="eda-muted">No strong numeric correlations were detected.</p>
+                      )}
+                    </div>
+                  </>
+                )}
               </section>
 
               <section className="analysis-grid">

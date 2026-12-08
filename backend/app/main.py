@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from backend.app.services.dataset_service import (
     MAX_UPLOAD_BYTES,
+    get_eda_report,
     get_preview,
     get_summary,
     save_dataset,
@@ -69,6 +70,17 @@ def summarize_dataset(dataset_id: str):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+@app.get("/datasets/{dataset_id}/eda")
+def analyze_dataset(dataset_id: str):
+    try:
+        return get_eda_report(dataset_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 
 @app.post("/datasets/{dataset_id}/train")
 def train_dataset_model(dataset_id: str, request: TrainingRequest):
