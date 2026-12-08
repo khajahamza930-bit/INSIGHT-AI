@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+
+# Environment
+.env
+.env.*
+
+# Frontend
+node_modules/
+dist/
+.vite/
+
+# Data and models
+data/uploads/
+models/*.joblib
+models/*.pkl
+
+# Editors and operating system
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
