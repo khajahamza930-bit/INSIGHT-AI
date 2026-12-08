@@ -1,4 +1,7 @@
+from typing import Literal
+
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from pydantic import BaseModel
 
 from backend.app.services.dataset_service import (
     MAX_UPLOAD_BYTES,
@@ -6,6 +9,16 @@ from backend.app.services.dataset_service import (
     get_summary,
     save_dataset,
 )
+from backend.app.services.ml_service import predict_model, train_model
+
+
+class TrainingRequest(BaseModel):
+    target_column: str
+    task: Literal["auto", "classification", "regression"] = "auto"
+
+
+class PredictionRequest(BaseModel):
+    rows: list[dict]
 
 app = FastAPI(
     title="INSIGHT AI",
@@ -56,3 +69,29 @@ def summarize_dataset(dataset_id: str):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+@app.post("/datasets/{dataset_id}/train")
+def train_dataset_model(dataset_id: str, request: TrainingRequest):
+    try:
+        return train_model(
+            dataset_id=dataset_id,
+            target_column=request.target_column,
+            task=request.task,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+@app.post("/models/{model_id}/predict")
+def predict_with_model(model_id: str, request: PredictionRequest):
+    try:
+        return predict_model(
+            model_id=model_id,
+            rows=request.rows,
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+

@@ -1,0 +1,281 @@
+import math
+from pathlib import Path
+from uuid import uuid4
+
+import joblib
+import numpy as np
+import pandas as pd
+from sklearn.compose import ColumnTransformer
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
+from sklearn.impute import SimpleImputer
+from sklearn.metrics import (
+    accuracy_score,
+    f1_score,
+    mean_absolute_error,
+    mean_squared_error,
+    r2_score,
+)
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder
+
+from backend.app.services.dataset_service import load_dataset
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+MODEL_DIR = PROJECT_ROOT / "data" / "models"
+
+
+def _detect_task(target: pd.Series) -> str:
+    if (
+        not pd.api.types.is_numeric_dtype(target)
+        or pd.api.types.is_bool_dtype(target)
+    ):
+        return "classification"
+
+    if (
+        pd.api.types.is_integer_dtype(target)
+        and target.nunique() <= 10
+    ):
+        return "classification"
+
+    return "regression"
+
+
+def train_model(
+    dataset_id: str,
+    target_column: str,
+    task: str = "auto",
+) -> dict:
+    dataframe = load_dataset(dataset_id)
+
+    if not target_column or target_column not in dataframe.columns:
+        raise ValueError("The selected target column does not exist.")
+
+    if dataframe.columns.duplicated().any():
+        raise ValueError("Duplicate column names must be resolved before training.")
+
+    dataframe = dataframe.dropna(subset=[target_column]).copy()
+
+    if dataframe.empty:
+        raise ValueError("The selected target column contains no usable values.")
+
+    selected_task = _detect_task(dataframe[target_column]) if task == "auto" else task
+
+    if selected_task not in {"classification", "regression"}:
+        raise ValueError("Task must be auto, classification, or regression.")
+
+    if selected_task == "regression":
+        numeric_target = pd.to_numeric(
+            dataframe[target_column],
+            errors="coerce",
+        )
+        valid_rows = numeric_target.notna()
+        dataframe = dataframe.loc[valid_rows].copy()
+        y = numeric_target.loc[valid_rows].astype(float)
+    else:
+        y = dataframe[target_column].astype(str)
+
+    if len(dataframe) < 5:
+        raise ValueError("At least 5 usable rows are required for training.")
+
+    features = dataframe.drop(columns=[target_column])
+    features = features.dropna(axis=1, how="all")
+
+    if features.empty:
+        raise ValueError("At least one usable feature column is required.")
+
+    for column in features.columns:
+        if (
+            pd.api.types.is_object_dtype(features[column])
+            or isinstance(features[column].dtype, pd.CategoricalDtype)
+            or pd.api.types.is_bool_dtype(features[column])
+            or pd.api.types.is_datetime64_any_dtype(features[column])
+        ):
+            features[column] = features[column].map(
+                lambda value: str(value) if pd.notna(value) else np.nan
+            )
+
+    numeric_columns = features.select_dtypes(include="number").columns.tolist()
+    categorical_columns = [
+        column for column in features.columns
+        if column not in numeric_columns
+    ]
+
+    transformers = []
+
+    if numeric_columns:
+        numeric_pipeline = Pipeline([
+            ("imputer", SimpleImputer(strategy="median")),
+        ])
+        transformers.append(("numeric", numeric_pipeline, numeric_columns))
+
+    if categorical_columns:
+        categorical_pipeline = Pipeline([
+            ("imputer", SimpleImputer(strategy="most_frequent")),
+            ("encoder", OneHotEncoder(handle_unknown="ignore")),
+        ])
+        transformers.append(
+            ("categorical", categorical_pipeline, categorical_columns)
+        )
+
+    preprocessing = ColumnTransformer(transformers=transformers)
+
+    if selected_task == "classification":
+        class_counts = y.value_counts()
+
+        if len(class_counts) < 2:
+            raise ValueError("Classification requires at least two target classes.")
+
+        if class_counts.min() < 2:
+            raise ValueError(
+                "Every target class must contain at least two rows."
+            )
+
+        test_count = max(
+            2,
+            len(class_counts),
+            math.ceil(len(features) * 0.2),
+        )
+
+        if test_count > len(features) - len(class_counts):
+            raise ValueError(
+                "Not enough rows to create a stratified training and test split."
+            )
+
+        estimator = RandomForestClassifier(
+            n_estimators=200,
+            random_state=42,
+            class_weight=None,
+            n_jobs=-1,
+        )
+        stratify = y
+
+    else:
+        if y.nunique() < 2:
+            raise ValueError("Regression requires at least two distinct target values.")
+
+        test_count = max(2, math.ceil(len(features) * 0.2))
+
+        if test_count > len(features) - 2:
+            raise ValueError("Not enough rows for a training and test split.")
+
+        estimator = RandomForestRegressor(
+            n_estimators=200,
+            random_state=42,
+            n_jobs=-1,
+        )
+        stratify = None
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        features,
+        y,
+        test_size=test_count,
+        random_state=42,
+        stratify=stratify,
+    )
+
+    pipeline = Pipeline([
+        ("preprocessing", preprocessing),
+        ("model", estimator),
+    ])
+
+    pipeline.fit(X_train, y_train)
+    predictions = pipeline.predict(X_test)
+
+    if selected_task == "classification":
+        metrics = {
+            "accuracy": round(float(accuracy_score(y_test, predictions)), 4),
+            "f1_weighted": round(
+                float(f1_score(y_test, predictions, average="weighted", zero_division=0)),
+                4,
+            ),
+        }
+        classes = [str(value) for value in pipeline.named_steps["model"].classes_]
+    else:
+        metrics = {
+            "mae": round(float(mean_absolute_error(y_test, predictions)), 4),
+            "rmse": round(
+                float(np.sqrt(mean_squared_error(y_test, predictions))),
+                4,
+            ),
+            "r2": round(float(r2_score(y_test, predictions)), 4),
+        }
+        classes = []
+
+    model_id = str(uuid4())
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+
+    artifact = {
+        "model": pipeline,
+        "model_id": model_id,
+        "dataset_id": dataset_id,
+        "target_column": target_column,
+        "task": selected_task,
+        "feature_columns": features.columns.tolist(),
+        "classes": classes,
+    }
+
+    joblib.dump(artifact, MODEL_DIR / f"{model_id}.joblib")
+
+    return {
+        "model_id": model_id,
+        "dataset_id": dataset_id,
+        "target_column": target_column,
+        "task": selected_task,
+        "feature_columns": features.columns.tolist(),
+        "training_rows": int(len(X_train)),
+        "testing_rows": int(len(X_test)),
+        "metrics": metrics,
+        "classes": classes,
+    }
+
+def predict_model(model_id: str, rows: list[dict]) -> dict:
+    """Generate predictions using a previously saved model."""
+    from uuid import UUID
+
+    try:
+        normalized_id = str(UUID(model_id))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError("Invalid model ID.") from exc
+
+    artifact_path = MODEL_DIR / f"{normalized_id}.joblib"
+    if not artifact_path.is_file():
+        raise FileNotFoundError("Trained model was not found.")
+
+    if not rows:
+        raise ValueError("At least one prediction row is required.")
+
+    if any(not isinstance(row, dict) for row in rows):
+        raise ValueError("Each prediction row must be an object.")
+
+    artifact = joblib.load(artifact_path)
+    feature_columns = artifact.get("feature_columns", [])
+
+    if not feature_columns:
+        raise ValueError("The saved model has no feature columns.")
+
+    features = pd.DataFrame(rows)
+    missing_columns = [
+        column for column in feature_columns
+        if column not in features.columns
+    ]
+
+    if missing_columns:
+        raise ValueError(
+            "Missing required feature columns: "
+            + ", ".join(missing_columns)
+        )
+
+    # Ignore extra input fields and preserve the training feature order.
+    features = features.loc[:, feature_columns]
+    predictions = artifact["model"].predict(features).tolist()
+
+    return {
+        "model_id": normalized_id,
+        "task": artifact["task"],
+        "count": len(predictions),
+        "predictions": predictions,
+        "classes": artifact.get("classes", []),
+    }
+
