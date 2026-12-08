@@ -17,6 +17,7 @@ dist/
 
 # Data and models
 data/uploads/
+data/models/
 models/*.joblib
 models/*.pkl
 

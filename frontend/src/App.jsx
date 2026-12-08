@@ -128,6 +128,24 @@ function App() {
       }
 
       setEdaReport(edaData)
+
+      const recommendedTarget =
+        edaData.columns?.find(
+          (column) =>
+            column.numeric &&
+            String(column.dtype).startsWith('float'),
+        )?.name ||
+        edaData.columns?.find(
+          (column) =>
+            column.categorical &&
+            column.unique_values >= 2 &&
+            column.categorical.top_values?.length >= 2 &&
+            column.categorical.top_values.every((item) => item.count >= 2),
+        )?.name ||
+        summaryData.column_names?.at(-1) ||
+        ''
+
+      setTargetColumn(recommendedTarget)
     } catch (edaLoadError) {
       setEdaError(
         edaLoadError.message || 'Could not load automated data analysis.',
@@ -847,21 +865,21 @@ function App() {
                               <span>{column.missing_count.toLocaleString()} missing ({Number(column.missing_percentage || 0).toFixed(1)}%)</span>
                             </div>
 
-                            {column.mean !== undefined && column.mean !== null ? (
+                            {column.numeric ? (
                               <div className="eda-stat-details">
-                                <div><span>Mean</span><strong>{Number(column.mean).toFixed(3)}</strong></div>
-                                <div><span>Median</span><strong>{Number(column.median).toFixed(3)}</strong></div>
-                                <div><span>Std. deviation</span><strong>{Number(column.standard_deviation).toFixed(3)}</strong></div>
-                                <div><span>Minimum</span><strong>{Number(column.minimum).toFixed(3)}</strong></div>
-                                <div><span>Maximum</span><strong>{Number(column.maximum).toFixed(3)}</strong></div>
-                                <div><span>IQR</span><strong>{Number(column.iqr).toFixed(3)}</strong></div>
-                                <div><span>Outliers</span><strong>{column.outlier_count.toLocaleString()} ({Number(column.outlier_percentage || 0).toFixed(1)}%)</strong></div>
+                                <div><span>Mean</span><strong>{column.numeric.mean === null ? '?' : Number(column.numeric.mean).toFixed(3)}</strong></div>
+                                <div><span>Median</span><strong>{column.numeric.median === null ? '?' : Number(column.numeric.median).toFixed(3)}</strong></div>
+                                <div><span>Std. deviation</span><strong>{column.numeric.standard_deviation === null ? '?' : Number(column.numeric.standard_deviation).toFixed(3)}</strong></div>
+                                <div><span>Minimum</span><strong>{column.numeric.minimum === null ? '?' : Number(column.numeric.minimum).toFixed(3)}</strong></div>
+                                <div><span>Maximum</span><strong>{column.numeric.maximum === null ? '?' : Number(column.numeric.maximum).toFixed(3)}</strong></div>
+                                <div><span>IQR</span><strong>{column.numeric.iqr === null ? '?' : Number(column.numeric.iqr).toFixed(3)}</strong></div>
+                                <div><span>Outliers</span><strong>{column.numeric.outlier_count.toLocaleString()} ({Number(column.numeric.outlier_percentage || 0).toFixed(1)}%)</strong></div>
                               </div>
                             ) : (
                               <div className="eda-categories">
                                 <span>Most frequent values</span>
-                                {column.top_values?.length ? (
-                                  column.top_values.map((item, index) => (
+                                {column.categorical?.top_values?.length ? (
+                                  column.categorical.top_values.map((item, index) => (
                                     <div key={`${column.name}-${index}`}>
                                       <span>{String(item.value)}</span>
                                       <strong>{item.count.toLocaleString()}</strong>
@@ -1015,7 +1033,28 @@ function App() {
                   {summary.column_names.map((column) => (
                     <div className="column-item" key={column}>
                       <div className="column-name"><Database size={15} /><strong>{column}</strong></div>
-                      <span className="column-type">{summary.numeric_columns.includes(column) ? 'NUMERIC' : 'FIELD'}</span>
+                      <span className="column-type">
+                        {(() => {
+                          const columnInfo = edaReport?.columns?.find(
+                            (item) => item.name === column,
+                          )
+                          const dtype = String(columnInfo?.dtype || '').toLowerCase()
+
+                          if (dtype.startsWith('float')) return 'FLOAT'
+                          if (dtype.startsWith('int')) return 'INTEGER'
+                          if (dtype.startsWith('bool')) return 'BOOLEAN'
+                          if (dtype.includes('datetime')) return 'DATETIME'
+
+                          if (
+                            columnInfo &&
+                            columnInfo.unique_values >= summary.rows * 0.5
+                          ) {
+                            return 'STRING'
+                          }
+
+                          return 'CATEGORICAL'
+                        })()}
+                      </span>
                       <span className="column-missing">{summary.missing_values[column] || 0} missing</span>
                     </div>
                   ))}
