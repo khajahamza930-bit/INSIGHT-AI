@@ -1,6 +1,9 @@
 import { useMemo, useRef, useState } from 'react'
 import {
   Activity,
+  BrainCircuit,
+  Play,
+  Send,
   AlertCircle,
   ArrowUpRight,
   BarChart3,
@@ -43,6 +46,15 @@ function App() {
   const [activeNav, setActiveNav] = useState('Overview')
   const [search, setSearch] = useState('')
   const [mobileMenu, setMobileMenu] = useState(false)
+  const [targetColumn, setTargetColumn] = useState('')
+  const [trainingTask, setTrainingTask] = useState('auto')
+  const [training, setTraining] = useState(false)
+  const [trainingError, setTrainingError] = useState('')
+  const [modelResult, setModelResult] = useState(null)
+  const [predictionValues, setPredictionValues] = useState({})
+  const [predicting, setPredicting] = useState(false)
+  const [predictionError, setPredictionError] = useState('')
+  const [predictionResult, setPredictionResult] = useState(null)
 
   const numericColumn = summary?.numeric_columns?.[0]
 
@@ -89,6 +101,13 @@ function App() {
     setDataset(datasetInfo)
     setSummary(summaryData)
     setPreview(previewData)
+    setTargetColumn(summaryData.column_names?.at(-1) || '')
+    setTrainingTask('auto')
+    setModelResult(null)
+    setTrainingError('')
+    setPredictionValues({})
+    setPredictionResult(null)
+    setPredictionError('')
     setSearch('')
   }
 
@@ -137,6 +156,102 @@ function App() {
     }
   }
 
+  async function handleTrainModel() {
+    if (!dataset || !targetColumn) return
+
+    setTraining(true)
+    setTrainingError('')
+    setPredictionError('')
+    setPredictionResult(null)
+    setModelResult(null)
+
+    try {
+      const response = await fetch(
+        `${API_BASE}/datasets/${dataset.dataset_id}/train`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            target_column: targetColumn,
+            task: trainingTask,
+          }),
+        },
+      )
+
+      const result = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(result.detail || 'Model training failed.')
+      }
+
+      setModelResult(result)
+      setPredictionValues(
+        Object.fromEntries(
+          (result.feature_columns || []).map((column) => [column, '']),
+        ),
+      )
+    } catch (trainError) {
+      setTrainingError(
+        trainError.message || 'Could not train the model. Please try again.',
+      )
+    } finally {
+      setTraining(false)
+    }
+  }
+
+  async function handlePredict() {
+    if (!modelResult) return
+
+    setPredicting(true)
+    setPredictionError('')
+    setPredictionResult(null)
+
+    try {
+      const row = {}
+
+      for (const column of modelResult.feature_columns) {
+        const rawValue = predictionValues[column] ?? ''
+
+        if (rawValue === '') {
+          row[column] = null
+        } else if (summary.numeric_columns.includes(column)) {
+          const numericValue = Number(rawValue)
+
+          if (!Number.isFinite(numericValue)) {
+            throw new Error(`Enter a valid number for ${column}.`)
+          }
+
+          row[column] = numericValue
+        } else {
+          row[column] = String(rawValue)
+        }
+      }
+
+      const response = await fetch(
+        `${API_BASE}/models/${modelResult.model_id}/predict`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ rows: [row] }),
+        },
+      )
+
+      const result = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(result.detail || 'Prediction failed.')
+      }
+
+      setPredictionResult(result)
+    } catch (predictError) {
+      setPredictionError(
+        predictError.message || 'Could not generate a prediction.',
+      )
+    } finally {
+      setPredicting(false)
+    }
+  }
+
   function handleFileInput(event) {
     handleUpload(event.target.files?.[0])
   }
@@ -151,6 +266,12 @@ function App() {
     setDataset(null)
     setSummary(null)
     setPreview(null)
+    setTargetColumn('')
+    setModelResult(null)
+    setTrainingError('')
+    setPredictionValues({})
+    setPredictionResult(null)
+    setPredictionError('')
     setSearch('')
     setError('')
   }
@@ -413,6 +534,175 @@ function App() {
                   <span className="success-label"><CheckCircle2 size={15} /> Analysed</span>
                   <button className="secondary-button" onClick={resetDataset}>Remove dataset</button>
                 </div>
+              </section>
+
+              <section className="content-card ml-studio-card">
+                <div className="card-heading">
+                  <div>
+                    <h3><BrainCircuit size={19} /> Machine learning studio</h3>
+                    <p>Train a model and generate predictions from your dataset</p>
+                  </div>
+                  <span className="chart-badge">ML STUDIO</span>
+                </div>
+
+                <div className="ml-training-controls">
+                  <label className="ml-field">
+                    <span>Target column</span>
+                    <select
+                      value={targetColumn}
+                      onChange={(event) => {
+                        setTargetColumn(event.target.value)
+                        setModelResult(null)
+                        setPredictionResult(null)
+                      }}
+                      disabled={training}
+                    >
+                      {summary.column_names.map((column) => (
+                        <option key={column} value={column}>{column}</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="ml-field">
+                    <span>Machine learning task</span>
+                    <select
+                      value={trainingTask}
+                      onChange={(event) => {
+                        setTrainingTask(event.target.value)
+                        setModelResult(null)
+                        setPredictionResult(null)
+                      }}
+                      disabled={training}
+                    >
+                      <option value="auto">Automatic detection</option>
+                      <option value="classification">Classification</option>
+                      <option value="regression">Regression</option>
+                    </select>
+                  </label>
+
+                  <button
+                    className="primary-button ml-train-button"
+                    onClick={handleTrainModel}
+                    disabled={training || !targetColumn}
+                  >
+                    {training
+                      ? <LoaderCircle className="spin" size={17} />
+                      : <Play size={17} />}
+                    {training ? 'Training model...' : 'Train model'}
+                  </button>
+                </div>
+
+                {trainingError && (
+                  <div className="ml-message ml-error" role="alert">
+                    <AlertCircle size={17} />
+                    <span>{trainingError}</span>
+                  </div>
+                )}
+
+                {modelResult && (
+                  <div className="ml-results">
+                    <div className="ml-result-heading">
+                      <div>
+                        <span className="ml-success-label">
+                          <CheckCircle2 size={15} /> Training completed
+                        </span>
+                        <h4>{modelResult.task === 'classification' ? 'Classification model' : 'Regression model'}</h4>
+                        <p>Predicting <strong>{modelResult.target_column}</strong></p>
+                      </div>
+                      <span className="ml-model-id" title={modelResult.model_id}>
+                        MODEL {modelResult.model_id.slice(0, 8)}
+                      </span>
+                    </div>
+
+                    <div className="ml-metrics-grid">
+                      {Object.entries(modelResult.metrics || {}).map(([metric, value]) => (
+                        <div className="ml-metric" key={metric}>
+                          <span>{metric.replaceAll('_', ' ')}</span>
+                          <strong>{Number(value).toFixed(4)}</strong>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="ml-row-summary">
+                      <span>Training rows <strong>{modelResult.training_rows.toLocaleString()}</strong></span>
+                      <span>Testing rows <strong>{modelResult.testing_rows.toLocaleString()}</strong></span>
+                      <span>Features <strong>{modelResult.feature_columns.length}</strong></span>
+                    </div>
+
+                    {modelResult.classes?.length > 0 && (
+                      <div className="ml-classes">
+                        <span>Target classes</span>
+                        <div>
+                          {modelResult.classes.map((item) => (
+                            <span className="ml-class-tag" key={item}>{item}</span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="ml-prediction-panel">
+                      <div className="ml-prediction-heading">
+                        <div>
+                          <h4>Make a prediction</h4>
+                          <p>Enter values for the model's feature columns.</p>
+                        </div>
+                        <Send size={18} />
+                      </div>
+
+                      {modelResult.feature_columns.length > 0 ? (
+                        <div className="ml-prediction-fields">
+                          {modelResult.feature_columns.map((column) => (
+                            <label className="ml-field" key={column}>
+                              <span>{column}</span>
+                              <input
+                                type={summary.numeric_columns.includes(column) ? 'number' : 'text'}
+                                step={summary.numeric_columns.includes(column) ? 'any' : undefined}
+                                value={predictionValues[column] ?? ''}
+                                onChange={(event) => {
+                                  setPredictionValues((current) => ({
+                                    ...current,
+                                    [column]: event.target.value,
+                                  }))
+                                  setPredictionResult(null)
+                                }}
+                                placeholder={`Enter ${column}`}
+                                disabled={predicting}
+                              />
+                            </label>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="ml-empty">This model has no available feature fields.</p>
+                      )}
+
+                      {predictionError && (
+                        <div className="ml-message ml-error" role="alert">
+                          <AlertCircle size={17} />
+                          <span>{predictionError}</span>
+                        </div>
+                      )}
+
+                      <button
+                        className="primary-button ml-predict-button"
+                        onClick={handlePredict}
+                        disabled={predicting || modelResult.feature_columns.length === 0}
+                      >
+                        {predicting
+                          ? <LoaderCircle className="spin" size={17} />
+                          : <Sparkles size={17} />}
+                        {predicting ? 'Generating prediction...' : 'Generate prediction'}
+                      </button>
+
+                      {predictionResult && (
+                        <div className="ml-prediction-result" role="status">
+                          <span><CheckCircle2 size={16} /> Prediction result</span>
+                          <strong>{String(predictionResult.predictions?.[0] ?? 'No result')}</strong>
+                          <small>{predictionResult.count} prediction generated</small>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
               </section>
 
               <section className="stats-grid">
