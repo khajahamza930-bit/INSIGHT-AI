@@ -82,19 +82,27 @@ def load_dataset(dataset_id: str) -> pd.DataFrame:
         raise ValueError(f"Could not read the stored dataset: {exc}") from exc
 
 
-def get_preview(dataset_id: str, limit: int = 10) -> dict:
+def get_preview(
+    dataset_id: str,
+    limit: int = 10,
+    offset: int = 0,
+) -> dict:
     dataframe = load_dataset(dataset_id)
+    preview_dataframe = dataframe.iloc[offset:offset + limit]
 
     return {
         "dataset_id": dataset_id,
         "columns": [str(column) for column in dataframe.columns],
         "rows": json.loads(
-            dataframe.head(limit).to_json(
+            preview_dataframe.to_json(
                 orient="records",
                 date_format="iso",
             )
         ),
-        "preview_count": min(limit, len(dataframe)),
+        "preview_count": len(preview_dataframe),
+        "total_rows": len(dataframe),
+        "limit": limit,
+        "offset": offset,
     }
 
 

@@ -53,9 +53,10 @@ async def upload_dataset(file: UploadFile = File(...)):
 def preview_dataset(
     dataset_id: str,
     limit: int = Query(default=10, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
 ):
     try:
-        return get_preview(dataset_id, limit)
+        return get_preview(dataset_id, limit, offset)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

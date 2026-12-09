@@ -51,6 +51,65 @@ def test_preview_returns_json_array(client):
     assert response.json()["rows"][0]["name"] == "Asha"
 
 
+def test_preview_supports_offset_pagination(client):
+    rows = ["name,score"] + [
+        f"Student{i},{i * 10}" for i in range(1, 46)
+    ]
+    upload = upload_csv(client, "\n".join(rows).encode("utf-8"))
+    dataset_id = upload.json()["dataset_id"]
+
+    first_page = client.get(
+        f"/datasets/{dataset_id}/preview?limit=20&offset=0"
+    )
+    second_page = client.get(
+        f"/datasets/{dataset_id}/preview?limit=20&offset=20"
+    )
+    final_page = client.get(
+        f"/datasets/{dataset_id}/preview?limit=20&offset=40"
+    )
+
+    assert first_page.status_code == 200
+    assert first_page.json()["total_rows"] == 45
+    assert first_page.json()["offset"] == 0
+    assert first_page.json()["preview_count"] == 20
+    assert first_page.json()["rows"][0]["name"] == "Student1"
+
+    assert second_page.status_code == 200
+    assert second_page.json()["offset"] == 20
+    assert second_page.json()["preview_count"] == 20
+    assert second_page.json()["rows"][0]["name"] == "Student21"
+
+    assert final_page.status_code == 200
+    assert final_page.json()["preview_count"] == 5
+    assert final_page.json()["rows"][0]["name"] == "Student41"
+    assert final_page.json()["rows"][-1]["name"] == "Student45"
+
+
+def test_preview_offset_beyond_dataset_returns_empty_page(client):
+    upload = upload_csv(client)
+    dataset_id = upload.json()["dataset_id"]
+
+    response = client.get(
+        f"/datasets/{dataset_id}/preview?limit=20&offset=100"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["rows"] == []
+    assert response.json()["preview_count"] == 0
+    assert response.json()["total_rows"] == 3
+
+
+def test_preview_negative_offset_is_rejected(client):
+    upload = upload_csv(client)
+    dataset_id = upload.json()["dataset_id"]
+
+    response = client.get(
+        f"/datasets/{dataset_id}/preview?offset=-1"
+    )
+
+    assert response.status_code == 422
+
+
 def test_excel_upload_and_preview(client):
     buffer = BytesIO()
 

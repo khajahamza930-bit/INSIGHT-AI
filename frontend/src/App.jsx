@@ -36,6 +36,7 @@ import './App.css'
 const API_BASE = import.meta.env.VITE_API_URL || ''
 
 function App() {
+  const PREVIEW_PAGE_SIZE = 20
   const fileInputRef = useRef(null)
   const [dataset, setDataset] = useState(null)
   const [summary, setSummary] = useState(null)
@@ -43,6 +44,7 @@ function App() {
   const [edaLoading, setEdaLoading] = useState(false)
   const [edaError, setEdaError] = useState('')
   const [preview, setPreview] = useState(null)
+  const [previewPage, setPreviewPage] = useState(0)
   const [loading, setLoading] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [error, setError] = useState('')
@@ -89,7 +91,9 @@ function App() {
   async function loadDataset(datasetInfo) {
     const [summaryResponse, previewResponse] = await Promise.all([
       fetch(`${API_BASE}/datasets/${datasetInfo.dataset_id}/summary`),
-      fetch(`${API_BASE}/datasets/${datasetInfo.dataset_id}/preview?limit=100`),
+      fetch(
+        `${API_BASE}/datasets/${datasetInfo.dataset_id}/preview?limit=${PREVIEW_PAGE_SIZE}&offset=0`,
+      ),
     ])
 
     if (!summaryResponse.ok || !previewResponse.ok) {
@@ -104,6 +108,7 @@ function App() {
     setDataset(datasetInfo)
     setSummary(summaryData)
     setPreview(previewData)
+    setPreviewPage(0)
     setTargetColumn(summaryData.column_names?.at(-1) || '')
     setTrainingTask('auto')
     setModelResult(null)
@@ -152,6 +157,37 @@ function App() {
       )
     } finally {
       setEdaLoading(false)
+    }
+  }
+
+  async function loadPreviewPage(page) {
+    if (!dataset || !preview) return
+
+    const totalPages = Math.max(
+      1,
+      Math.ceil(preview.total_rows / PREVIEW_PAGE_SIZE),
+    )
+    const safePage = Math.min(Math.max(page, 0), totalPages - 1)
+
+    if (safePage === previewPage) return
+
+    try {
+      const offset = safePage * PREVIEW_PAGE_SIZE
+      const response = await fetch(
+        `${API_BASE}/datasets/${dataset.dataset_id}/preview?limit=${PREVIEW_PAGE_SIZE}&offset=${offset}`,
+      )
+      const result = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(result.detail || 'Could not load this preview page.')
+      }
+
+      setPreview(result)
+      setPreviewPage(safePage)
+      setSearch('')
+      setError('')
+    } catch (pageError) {
+      setError(pageError.message || 'Could not load the requested page.')
     }
   }
 
@@ -984,7 +1020,10 @@ function App() {
                 <div className="card-heading table-heading">
                   <div>
                     <h3>Dataset preview</h3>
-                    <p>Showing up to 100 records from your dataset</p>
+                    <p>
+                      Showing {preview.total_rows === 0 ? 0 : preview.offset + 1}
+                      - {preview.offset + preview.preview_count} of {preview.total_rows.toLocaleString()} records
+                    </p>
                   </div>
                   <div className="table-actions">
                     <div className="search-box">
@@ -992,7 +1031,7 @@ function App() {
                       <input
                         value={search}
                         onChange={(event) => setSearch(event.target.value)}
-                        placeholder="Search rows..."
+                        placeholder="Search this page..."
                       />
                     </div>
                     <span className="record-count">{filteredRows.length} rows</span>
@@ -1009,7 +1048,7 @@ function App() {
                     <tbody>
                       {filteredRows.map((row, index) => (
                         <tr key={index}>
-                          <td className="row-number">{index + 1}</td>
+                          <td className="row-number">{preview.offset + index + 1}</td>
                           {preview.columns.map((column) => (
                             <td key={column}>{row[column] == null ? <span className="null-value">NULL</span> : String(row[column])}</td>
                           ))}
@@ -1018,6 +1057,30 @@ function App() {
                     </tbody>
                   </table>
                   {filteredRows.length === 0 && <div className="no-results">No matching rows found.</div>}
+                </div>
+                <div className="pagination-controls">
+                  <span className="pagination-info">
+                    Page {previewPage + 1} of {Math.max(1, Math.ceil(preview.total_rows / PREVIEW_PAGE_SIZE))}
+                    {' | '}{filteredRows.length} matching rows on this page
+                  </span>
+                  <div className="pagination-buttons">
+                    <button
+                      type="button"
+                      className="pagination-button"
+                      onClick={() => loadPreviewPage(previewPage - 1)}
+                      disabled={previewPage === 0}
+                    >
+                      Previous
+                    </button>
+                    <button
+                      type="button"
+                      className="pagination-button"
+                      onClick={() => loadPreviewPage(previewPage + 1)}
+                      disabled={(previewPage + 1) * PREVIEW_PAGE_SIZE >= preview.total_rows}
+                    >
+                      Next
+                    </button>
+                  </div>
                 </div>
               </section>
 
