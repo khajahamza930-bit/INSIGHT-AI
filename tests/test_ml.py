@@ -41,6 +41,14 @@ def test_classification_training(client, tmp_path, monkeypatch):
     assert result["target_column"] == "purchased"
     assert "accuracy" in result["metrics"]
     assert "f1_weighted" in result["metrics"]
+    evaluation = result["evaluation"]
+    assert evaluation["evaluation_rows"] == result["testing_rows"]
+    assert evaluation["sample_size"] in {"limited", "small", "larger"}
+    assert 0 <= evaluation["evaluation_coverage"] <= 100
+    assert 0 <= evaluation["baseline_value"] <= 1
+    assert isinstance(evaluation["beats_baseline"], bool)
+    assert len(evaluation["class_distribution"]) == 2
+    assert sum(item["count"] for item in evaluation["class_distribution"]) == result["testing_rows"]
     assert result["training_rows"] + result["testing_rows"] == 20
     assert (ml_service.MODEL_DIR / f"{result['model_id']}.joblib").is_file()
 
@@ -68,6 +76,12 @@ def test_regression_training(client, tmp_path, monkeypatch):
     assert "mae" in result["metrics"]
     assert "rmse" in result["metrics"]
     assert "r2" in result["metrics"]
+    evaluation = result["evaluation"]
+    assert evaluation["evaluation_rows"] == result["testing_rows"]
+    assert evaluation["baseline_name"] == "training_mean"
+    assert evaluation["baseline_value"] >= 0
+    assert evaluation["model_value"] >= 0
+    assert isinstance(evaluation["beats_baseline"], bool)
 
 
 def test_auto_detects_classification(client, tmp_path, monkeypatch):

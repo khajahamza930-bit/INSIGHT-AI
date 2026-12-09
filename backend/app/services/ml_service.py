@@ -183,6 +183,18 @@ def train_model(
     pipeline.fit(X_train, y_train)
     predictions = pipeline.predict(X_test)
 
+    evaluation = {
+        "sample_size": (
+            "limited" if len(y_test) < 10
+            else "small" if len(y_test) < 30
+            else "larger"
+        ),
+        "evaluation_rows": int(len(y_test)),
+        "evaluation_coverage": round(
+            len(y_test) / len(dataframe) * 100,
+            1,
+        ),
+    }
     if selected_task == "classification":
         metrics = {
             "accuracy": round(float(accuracy_score(y_test, predictions)), 4),
@@ -191,6 +203,33 @@ def train_model(
                 4,
             ),
         }
+        test_class_counts = y_test.value_counts()
+        majority_class = y_train.value_counts().idxmax()
+        baseline_predictions = np.full(len(y_test), majority_class)
+        baseline_accuracy = float(
+            accuracy_score(y_test, baseline_predictions)
+        )
+        model_accuracy = float(accuracy_score(y_test, predictions))
+        minority_class_share = (
+            float(test_class_counts.min()) / len(y_test) * 100
+        )
+
+        evaluation.update({
+            "baseline_name": "majority_class",
+            "baseline_value": round(baseline_accuracy, 4),
+            "model_value": round(model_accuracy, 4),
+            "beats_baseline": bool(model_accuracy > baseline_accuracy),
+            "class_distribution": [
+                {
+                    "label": str(label),
+                    "count": int(count),
+                    "percentage": round(float(count) / len(y_test) * 100, 1),
+                }
+                for label, count in test_class_counts.items()
+            ],
+            "minority_class_share": round(minority_class_share, 1),
+            "class_imbalance_warning": minority_class_share < 10,
+        })
         classes = [str(value) for value in pipeline.named_steps["model"].classes_]
     else:
         metrics = {
@@ -201,6 +240,23 @@ def train_model(
             ),
             "r2": round(float(r2_score(y_test, predictions)), 4),
         }
+        baseline_prediction = float(y_train.mean())
+        baseline_predictions = np.full(
+            len(y_test),
+            baseline_prediction,
+            dtype=float,
+        )
+        baseline_mae = float(
+            mean_absolute_error(y_test, baseline_predictions)
+        )
+        model_mae = float(mean_absolute_error(y_test, predictions))
+
+        evaluation.update({
+            "baseline_name": "training_mean",
+            "baseline_value": round(baseline_mae, 4),
+            "model_value": round(model_mae, 4),
+            "beats_baseline": bool(model_mae < baseline_mae),
+        })
         classes = []
 
     model_id = str(uuid4())
@@ -227,6 +283,7 @@ def train_model(
         "training_rows": int(len(X_train)),
         "testing_rows": int(len(X_test)),
         "metrics": metrics,
+        "evaluation": evaluation,
         "classes": classes,
     }
 
