@@ -70,6 +70,10 @@ function App() {
   const [predictionResult, setPredictionResult] = useState(null)
   const [cleaningMissing, setCleaningMissing] = useState({})
   const [cleaningTypes, setCleaningTypes] = useState({})
+  const [cleaningOutliers, setCleaningOutliers] = useState({})
+  const [cleaningDropColumns, setCleaningDropColumns] = useState([])
+  const [cleaningSuggestions, setCleaningSuggestions] = useState(null)
+  const [cleaningSuggestionsLoading, setCleaningSuggestionsLoading] = useState(false)
   const [cleaningDropDuplicates, setCleaningDropDuplicates] = useState(false)
   const [cleaningPreview, setCleaningPreview] = useState(null)
   const [cleaningResult, setCleaningResult] = useState(null)
@@ -164,6 +168,39 @@ function App() {
     setSummary(summaryData)
     setPreview(previewData)
     setPreviewPage(0)
+
+    setCleaningSuggestions(null)
+    setCleaningSuggestionsLoading(true)
+    setCleaningMissing({})
+    setCleaningTypes({})
+    setCleaningOutliers({})
+    setCleaningDropColumns([])
+    setCleaningDropDuplicates(false)
+    setCleaningPreview(null)
+    setCleaningError('')
+
+    try {
+      const suggestionsResponse = await fetch(
+        `${API_BASE}/datasets/${datasetInfo.dataset_id}/clean/suggestions`,
+      )
+      const suggestionsData = await suggestionsResponse.json().catch(() => ({}))
+
+      if (requestId !== datasetLoadRequestRef.current) return
+
+      if (suggestionsResponse.ok) {
+        setCleaningSuggestions(suggestionsData)
+      }
+    } catch {
+      if (requestId === datasetLoadRequestRef.current) {
+        setCleaningSuggestions(null)
+      }
+    } finally {
+      if (requestId === datasetLoadRequestRef.current) {
+        setCleaningSuggestionsLoading(false)
+      }
+    }
+
+    if (requestId !== datasetLoadRequestRef.current) return
 
     const firstNumericColumn = summaryData.numeric_columns?.[0] || ''
     setDistributionColumn(firstNumericColumn)
@@ -319,9 +356,15 @@ function App() {
       .filter(([, dtype]) => dtype && dtype !== 'none')
       .map(([column, dtype]) => ({ column, dtype }))
 
+    const outlier_operations = Object.entries(cleaningOutliers)
+      .filter(([, strategy]) => strategy && strategy !== 'none')
+      .map(([column, strategy]) => ({ column, strategy }))
+
     return {
       missing_values,
       type_conversions,
+      outlier_operations,
+      drop_columns: cleaningDropColumns,
       drop_duplicates: cleaningDropDuplicates,
     }
   }
@@ -347,6 +390,67 @@ function App() {
     setCleaningError('')
   }
 
+  function updateCleaningOutlier(column, value) {
+    setCleaningOutliers((current) => ({
+      ...current,
+      [column]: value,
+    }))
+    setCleaningPreview(null)
+    setCleaningError('')
+  }
+
+  function updateCleaningDropColumn(column, checked) {
+    setCleaningDropColumns((current) =>
+      checked
+        ? [...new Set([...current, column])]
+        : current.filter((item) => item !== column),
+    )
+    setCleaningPreview(null)
+    setCleaningError('')
+  }
+
+  function applyCleaningSuggestions() {
+    if (!cleaningSuggestions?.suggestions?.length) return
+
+    const suggestedMissing = {}
+    const suggestedOutliers = {}
+    const suggestedDropColumns = []
+
+    cleaningSuggestions.suggestions.forEach((item) => {
+      if (item.suggested_missing_strategy === 'drop_column') {
+        suggestedDropColumns.push(item.column)
+      } else if (
+        item.suggested_missing_strategy &&
+        item.suggested_missing_strategy !== 'none'
+      ) {
+        suggestedMissing[item.column] = {
+          strategy: item.suggested_missing_strategy,
+        }
+      }
+
+      if (
+        item.suggested_outlier_strategy &&
+        item.suggested_outlier_strategy !== 'none'
+      ) {
+        suggestedOutliers[item.column] = item.suggested_outlier_strategy
+      }
+    })
+
+    setCleaningMissing((current) => ({
+      ...current,
+      ...suggestedMissing,
+    }))
+    setCleaningOutliers((current) => ({
+      ...current,
+      ...suggestedOutliers,
+    }))
+    setCleaningDropColumns((current) =>
+      [...new Set([...current, ...suggestedDropColumns])],
+    )
+    setCleaningPreview(null)
+    setCleaningError('')
+  }
+
   async function handleCleaningPreview() {
     if (!dataset) return
 
@@ -355,7 +459,9 @@ function App() {
     if (
       !operations.drop_duplicates &&
       operations.missing_values.length === 0 &&
-      operations.type_conversions.length === 0
+      operations.type_conversions.length === 0 &&
+      operations.outlier_operations.length === 0 &&
+      operations.drop_columns.length === 0
     ) {
       setCleaningError('Choose at least one cleaning operation first.')
       setCleaningPreview(null)
@@ -834,12 +940,54 @@ function App() {
                   </span>
                 </div>
 
+                <div className="cleaning-suggestion-panel">
+                  <div className="cleaning-suggestion-copy">
+                    <strong><Sparkles size={15} /> Intelligent cleaning suggestions</strong>
+                    <span>
+                      Recommendations are based on missing values, column types,
+                      and detected numeric outliers.
+                    </span>
+                    {cleaningSuggestions && (
+                      <small>
+                        {cleaningSuggestions.total_missing_values ?? 0} missing
+                        values detected across {cleaningSuggestions.suggestions?.length ?? 0} columns.
+                      </small>
+                    )}
+                  </div>
+                  <button
+                    className="secondary-button"
+                    onClick={applyCleaningSuggestions}
+                    disabled={
+                      cleaningLoading ||
+                      cleaningSuggestionsLoading ||
+                      !cleaningSuggestions?.suggestions?.length
+                    }
+                  >
+                    {cleaningSuggestionsLoading
+                      ? <LoaderCircle className="spin" size={15} />
+                      : <Sparkles size={15} />}
+                    {cleaningSuggestionsLoading
+                      ? 'Analysing...'
+                      : 'Apply suggestions'}
+                  </button>
+                </div>
+
                 <div className="cleaning-columns">
                   {summary.column_names.map((column) => (
                     <div className="cleaning-column-row" key={column}>
                       <div className="cleaning-column-name">
                         <strong>{column}</strong>
                         <span>{summary.numeric_columns.includes(column) ? 'Numeric column' : 'Other column'}</span>
+                        {cleaningSuggestions?.suggestions
+                          ?.filter((item) => item.column === column)
+                          .map((item) => (
+                            <small className="cleaning-suggestion-note" key={item.column}>
+                              {item.reason}
+                              {item.outlier_count > 0
+                                ? ` ${item.outlier_count} outliers detected.`
+                                : ''}
+                            </small>
+                          ))}
                       </div>
 
                       <label className="cleaning-field">
@@ -874,6 +1022,36 @@ function App() {
                           <option value="datetime">Date / time</option>
                           <option value="boolean">Boolean (true / false)</option>
                         </select>
+                      </label>
+
+                      <label className="cleaning-field">
+                        <span>Outlier handling</span>
+                        <select
+                          value={cleaningOutliers[column] || 'none'}
+                          onChange={(event) =>
+                            updateCleaningOutlier(column, event.target.value)
+                          }
+                          disabled={
+                            cleaningLoading ||
+                            !summary.numeric_columns.includes(column)
+                          }
+                        >
+                          <option value="none">Keep outliers</option>
+                          <option value="cap">Cap extreme values (IQR)</option>
+                          <option value="remove_rows">Remove affected rows</option>
+                        </select>
+                      </label>
+
+                      <label className="cleaning-remove-column-option">
+                        <input
+                          type="checkbox"
+                          checked={cleaningDropColumns.includes(column)}
+                          onChange={(event) =>
+                            updateCleaningDropColumn(column, event.target.checked)
+                          }
+                          disabled={cleaningLoading}
+                        />
+                        <span>Remove column</span>
                       </label>
 
                       {cleaningMissing[column]?.strategy === 'constant' && (
@@ -964,6 +1142,10 @@ function App() {
                       <div>
                         <span>Duplicate rows</span>
                         <strong>{cleaningPreview.before?.duplicate_rows ?? 0} → {cleaningPreview.after?.duplicate_rows ?? 0}</strong>
+                      </div>
+                      <div>
+                        <span>Outlier values</span>
+                        <strong>{cleaningPreview.before?.outlier_values ?? 0} → {cleaningPreview.after?.outlier_values ?? 0}</strong>
                       </div>
                     </div>
 
