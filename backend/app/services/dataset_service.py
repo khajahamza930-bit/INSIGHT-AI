@@ -1,0 +1,494 @@
+import json
+import os
+from io import BytesIO
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import pandas as pd
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+UPLOAD_DIR = PROJECT_ROOT / "data" / "uploads"
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+ALLOWED_EXTENSIONS = {".csv", ".xlsx"}
+
+
+def _read_dataframe(content: bytes, extension: str) -> pd.DataFrame:
+    if extension == ".csv":
+        try:
+            return pd.read_csv(BytesIO(content), encoding="utf-8-sig")
+        except UnicodeDecodeError:
+            return pd.read_csv(BytesIO(content), encoding="cp1252")
+
+    return pd.read_excel(BytesIO(content), engine="openpyxl")
+
+
+def save_dataset(filename: str, content: bytes) -> dict:
+    if not filename:
+        raise ValueError("A filename is required.")
+
+    extension = Path(filename).suffix.lower()
+
+    if extension not in ALLOWED_EXTENSIONS:
+        raise ValueError("Only CSV and XLSX files are supported.")
+
+    if not content:
+        raise ValueError("The uploaded file is empty.")
+
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise ValueError("File size exceeds the 20 MB upload limit.")
+
+    try:
+        dataframe = _read_dataframe(content, extension)
+    except Exception as exc:
+        raise ValueError(f"Could not read the dataset: {exc}") from exc
+
+    if dataframe.empty or len(dataframe.columns) == 0:
+        raise ValueError("The dataset contains no usable rows or columns.")
+
+    dataset_id = str(uuid4())
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    destination = UPLOAD_DIR / f"{dataset_id}{extension}"
+    temporary = UPLOAD_DIR / f".{dataset_id}{extension}.tmp"
+
+    try:
+        temporary.write_bytes(content)
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+    return {
+        "dataset_id": dataset_id,
+        "filename": Path(filename).name,
+        "rows": int(dataframe.shape[0]),
+        "columns": int(dataframe.shape[1]),
+        "column_names": [str(column) for column in dataframe.columns],
+    }
+
+
+def get_dataset_path(dataset_id: str) -> Path:
+    try:
+        safe_id = str(UUID(dataset_id))
+    except ValueError as exc:
+        raise ValueError("Invalid dataset ID.") from exc
+
+    for extension in ALLOWED_EXTENSIONS:
+        path = UPLOAD_DIR / f"{safe_id}{extension}"
+        if path.is_file():
+            return path
+
+    raise FileNotFoundError("Dataset not found.")
+
+
+def load_dataset(dataset_id: str) -> pd.DataFrame:
+    path = get_dataset_path(dataset_id)
+
+    try:
+        return _read_dataframe(path.read_bytes(), path.suffix.lower())
+    except Exception as exc:
+        raise ValueError(f"Could not read the stored dataset: {exc}") from exc
+
+
+def get_preview(
+    dataset_id: str,
+    limit: int = 10,
+    offset: int = 0,
+) -> dict:
+    dataframe = load_dataset(dataset_id)
+    preview_dataframe = dataframe.iloc[offset:offset + limit]
+
+    return {
+        "dataset_id": dataset_id,
+        "columns": [str(column) for column in dataframe.columns],
+        "rows": json.loads(
+            preview_dataframe.to_json(
+                orient="records",
+                date_format="iso",
+            )
+        ),
+        "preview_count": len(preview_dataframe),
+        "total_rows": len(dataframe),
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+
+def get_eda_report(dataset_id: str) -> dict:
+    """Generate descriptive statistics and automated dataset insights."""
+    import math
+
+    dataframe = load_dataset(dataset_id)
+    row_count, column_count = dataframe.shape
+
+    total_cells = row_count * column_count
+    missing_total = int(dataframe.isna().sum().sum())
+    duplicate_total = int(dataframe.duplicated().sum())
+
+    def safe_number(value):
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        return number if math.isfinite(number) else None
+
+    column_reports = []
+    outlier_total = 0
+    numeric_frame = dataframe.select_dtypes(include="number")
+    numeric_names = [str(column) for column in numeric_frame.columns]
+
+    for column in dataframe.columns:
+        series = dataframe[column]
+        missing_count = int(series.isna().sum())
+
+        report = {
+            "name": str(column),
+            "dtype": str(series.dtype),
+            "missing_count": missing_count,
+            "missing_percentage": round(
+                missing_count / row_count * 100, 2
+            ) if row_count else 0.0,
+            "unique_values": int(series.nunique(dropna=True)),
+            "all_missing": bool(missing_count == row_count),
+            "constant": bool(
+                missing_count < row_count
+                and series.nunique(dropna=True) <= 1
+            ),
+        }
+
+        if pd.api.types.is_numeric_dtype(series):
+            values = pd.to_numeric(series, errors="coerce")
+            values = values[values.map(math.isfinite)]
+
+            q1 = values.quantile(0.25) if not values.empty else None
+            median = values.median() if not values.empty else None
+            q3 = values.quantile(0.75) if not values.empty else None
+            iqr = q3 - q1 if q1 is not None and q3 is not None else None
+
+            outlier_count = 0
+            if iqr is not None and iqr > 0:
+                lower_bound = q1 - 1.5 * iqr
+                upper_bound = q3 + 1.5 * iqr
+                outlier_count = int(
+                    ((values < lower_bound) | (values > upper_bound)).sum()
+                )
+
+            outlier_total += outlier_count
+
+            report["numeric"] = {
+                "mean": safe_number(values.mean()) if not values.empty else None,
+                "median": safe_number(median),
+                "standard_deviation": safe_number(values.std()),
+                "minimum": safe_number(values.min()) if not values.empty else None,
+                "maximum": safe_number(values.max()) if not values.empty else None,
+                "q1": safe_number(q1),
+                "q3": safe_number(q3),
+                "iqr": safe_number(iqr),
+                "outlier_count": outlier_count,
+                "outlier_percentage": round(
+                    outlier_count / len(values) * 100, 2
+                ) if len(values) else 0.0,
+            }
+        else:
+            top_values = series.value_counts(dropna=True).head(5)
+            report["categorical"] = {
+                "top_values": [
+                    {"value": str(value), "count": int(count)}
+                    for value, count in top_values.items()
+                ]
+            }
+
+        column_reports.append(report)
+
+
+    constant_columns = [
+        item["name"] for item in column_reports if item["constant"]
+    ]
+    all_missing_columns = [
+        item["name"] for item in column_reports if item["all_missing"]
+    ]
+    low_information_columns = set(constant_columns + all_missing_columns)
+
+    completeness_score = (
+        100 * (1 - missing_total / total_cells)
+        if total_cells else 0.0
+    )
+    duplicate_free_score = (
+        100 * (1 - duplicate_total / row_count)
+        if row_count else 0.0
+    )
+    column_usability_score = (
+        100 * (1 - len(low_information_columns) / column_count)
+        if column_count else 0.0
+    )
+
+    quality_score = round(
+        completeness_score * 0.50
+        + duplicate_free_score * 0.25
+        + column_usability_score * 0.25
+    )
+
+    if quality_score >= 90:
+        quality_grade = "Excellent"
+    elif quality_score >= 75:
+        quality_grade = "Good"
+    elif quality_score >= 60:
+        quality_grade = "Fair"
+    else:
+        quality_grade = "Needs attention"
+
+    recommendations = []
+
+    if missing_total:
+        recommendations.append({
+            "type": "missing_values",
+            "title": "Review missing values",
+            "description": (
+                f"{missing_total} cells are missing. Review affected "
+                "columns and choose an appropriate imputation or "
+                "removal strategy."
+            ),
+        })
+
+    if duplicate_total:
+        recommendations.append({
+            "type": "duplicate_rows",
+            "title": "Review duplicate records",
+            "description": (
+                f"{duplicate_total} duplicate rows were found. "
+                "Check whether they represent repeated records "
+                "before removing them."
+            ),
+        })
+
+    if constant_columns:
+        recommendations.append({
+            "type": "constant_columns",
+            "title": "Review constant columns",
+            "description": (
+                "These columns contain only one distinct "
+                f"non-missing value: {', '.join(constant_columns)}."
+            ),
+        })
+
+    if all_missing_columns:
+        recommendations.append({
+            "type": "empty_columns",
+            "title": "Review entirely empty columns",
+            "description": (
+                "These columns contain no usable values: "
+                f"{', '.join(all_missing_columns)}."
+            ),
+        })
+
+    if outlier_total:
+        recommendations.append({
+            "type": "outliers",
+            "title": "Investigate potential outliers",
+            "description": (
+                f"{outlier_total} potential outlier values were found. "
+                "Verify whether they are valid observations before "
+                "changing or removing them."
+            ),
+        })
+    correlations = []
+
+    if len(numeric_names) >= 2:
+        correlation_matrix = numeric_frame.corr()
+
+        for first_index, first_column in enumerate(numeric_names):
+            for second_column in numeric_names[first_index + 1:]:
+                value = safe_number(
+                    correlation_matrix.loc[first_column, second_column]
+                )
+
+                if value is not None and abs(value) >= 0.7:
+                    correlations.append({
+                        "column_a": first_column,
+                        "column_b": second_column,
+                        "correlation": round(value, 4),
+                        "strength": "strong",
+                    })
+
+    insights = []
+
+    if missing_total:
+        insights.append({
+            "type": "data_quality",
+            "title": "Missing values detected",
+            "description": (
+                f"The dataset contains {missing_total} missing cells. "
+                "Consider reviewing how these values should be handled."
+            ),
+        })
+
+    if duplicate_total:
+        insights.append({
+            "type": "data_quality",
+            "title": "Duplicate rows detected",
+            "description": (
+                f"The dataset contains {duplicate_total} duplicate rows."
+            ),
+        })
+
+    if outlier_total:
+        insights.append({
+            "type": "outlier",
+            "title": "Potential outliers detected",
+            "description": (
+                f"The IQR method identified {outlier_total} potential "
+                "outlier values across numeric columns."
+            ),
+        })
+
+    for item in correlations:
+        direction = "positive" if item["correlation"] > 0 else "negative"
+        insights.append({
+            "type": "correlation",
+            "title": "Strong correlation found",
+            "description": (
+                f"{item['column_a']} and {item['column_b']} have a "
+                f"strong {direction} correlation ({item['correlation']})."
+            ),
+        })
+
+    if not insights:
+        insights.append({
+            "type": "info",
+            "title": "No major issues detected",
+            "description": (
+                "The automated checks did not identify missing values, "
+                "duplicate rows, outliers, or strong correlations."
+            ),
+        })
+
+    return {
+        "dataset_id": dataset_id,
+        "overview": {
+            "rows": int(row_count),
+            "columns": int(column_count),
+            "total_cells": int(total_cells),
+            "total_missing_values": missing_total,
+            "missing_percentage": round(
+                missing_total / total_cells * 100, 2
+            ) if total_cells else 0.0,
+            "duplicate_rows": duplicate_total,
+            "duplicate_percentage": round(
+                duplicate_total / row_count * 100, 2
+            ) if row_count else 0.0,
+            "numeric_columns": len(numeric_names),
+            "categorical_columns": column_count - len(numeric_names),
+            "total_outliers": outlier_total,
+        },
+        "quality": {
+            "score": quality_score,
+            "grade": quality_grade,
+            "components": {
+                "completeness": round(completeness_score, 2),
+                "duplicate_free": round(duplicate_free_score, 2),
+                "column_usability": round(column_usability_score, 2),
+            },
+            "constant_columns": constant_columns,
+            "all_missing_columns": all_missing_columns,
+            "recommendations": recommendations,
+        },
+        "columns": column_reports,
+        "correlations": correlations,
+        "insights": insights,
+    }
+
+
+def get_summary(dataset_id: str) -> dict:
+    dataframe = load_dataset(dataset_id)
+
+    missing_values = {
+        str(column): int(count)
+        for column, count in dataframe.isna().sum().items()
+    }
+
+    return {
+        "dataset_id": dataset_id,
+        "rows": int(dataframe.shape[0]),
+        "columns": int(dataframe.shape[1]),
+        "column_names": [str(column) for column in dataframe.columns],
+        "missing_values": missing_values,
+        "total_missing_values": int(dataframe.isna().sum().sum()),
+        "duplicate_rows": int(dataframe.duplicated().sum()),
+        "numeric_columns": [
+            str(column)
+            for column in dataframe.select_dtypes(include="number").columns
+        ],
+    }
+
+def get_column_distribution(
+    dataset_id: str,
+    column: str,
+    bins: int = 10,
+) -> dict:
+    """Build a histogram from every usable value in a numeric column."""
+    import math
+    import numpy as np
+
+    if not 5 <= bins <= 50:
+        raise ValueError("Histogram bins must be between 5 and 50.")
+
+    dataframe = load_dataset(dataset_id)
+
+    if column not in dataframe.columns:
+        raise ValueError("The selected column does not exist.")
+
+    series = dataframe[column]
+    if (
+        not pd.api.types.is_numeric_dtype(series)
+        or pd.api.types.is_bool_dtype(series)
+    ):
+        raise ValueError("A numeric column must be selected.")
+
+    values = pd.to_numeric(series, errors="coerce").dropna()
+    values = values[np.isfinite(values.to_numpy(dtype=float))]
+
+    missing_count = int(series.isna().sum())
+    valid_count = int(len(values))
+    excluded_count = int(len(series) - missing_count - valid_count)
+
+    histogram_bins = []
+    minimum = None
+    maximum = None
+
+    if valid_count:
+        minimum = float(values.min())
+        maximum = float(values.max())
+        range_min, range_max = minimum, maximum
+
+        if math.isclose(range_min, range_max):
+            padding = max(abs(range_min) * 0.05, 0.5)
+            range_min -= padding
+            range_max += padding
+
+        counts, edges = np.histogram(
+            values.to_numpy(dtype=float),
+            bins=bins,
+            range=(range_min, range_max),
+        )
+
+        histogram_bins = [
+            {
+                "label": f"{edges[i]:.4g} - {edges[i + 1]:.4g}",
+                "lower_bound": float(edges[i]),
+                "upper_bound": float(edges[i + 1]),
+                "count": int(counts[i]),
+            }
+            for i in range(len(counts))
+        ]
+
+    return {
+        "dataset_id": dataset_id,
+        "column": column,
+        "total_rows": int(len(dataframe)),
+        "valid_count": valid_count,
+        "missing_count": missing_count,
+        "excluded_count": excluded_count,
+        "minimum": minimum,
+        "maximum": maximum,
+        "bins": histogram_bins,
+    }

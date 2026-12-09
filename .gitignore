@@ -17,6 +17,7 @@ dist/
 
 # Data and models
 data/uploads/
+data/models/
 models/*.joblib
 models/*.pkl
 
@@ -25,3 +26,6 @@ models/*.pkl
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local maintenance backups
+backups/

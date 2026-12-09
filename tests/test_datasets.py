@@ -1,0 +1,256 @@
+from io import BytesIO
+
+import pandas as pd
+import pytest
+
+from backend.app.services import dataset_service
+from backend.app.services.dataset_service import MAX_UPLOAD_BYTES
+
+
+def upload_csv(client, content=None, filename="students.csv"):
+    if content is None:
+        content = b"name,age,score\nAsha,21,90\nRahul,,80\nAsha,21,90\n"
+
+    return client.post(
+        "/datasets/upload",
+        files={"file": (filename, content, "text/csv")},
+    )
+
+
+def test_health_endpoint(client):
+    response = client.get("/health")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "healthy"
+
+
+def test_csv_upload_and_summary(client):
+    response = upload_csv(client)
+
+    assert response.status_code == 200
+
+    dataset_id = response.json()["dataset_id"]
+
+    summary = client.get(f"/datasets/{dataset_id}/summary")
+
+    assert summary.status_code == 200
+    assert summary.json()["rows"] == 3
+    assert summary.json()["columns"] == 3
+    assert summary.json()["total_missing_values"] == 1
+    assert summary.json()["duplicate_rows"] == 1
+    assert "age" in summary.json()["numeric_columns"]
+
+
+def test_preview_returns_json_array(client):
+    upload = upload_csv(client)
+    dataset_id = upload.json()["dataset_id"]
+
+    response = client.get(f"/datasets/{dataset_id}/preview?limit=2")
+
+    assert response.status_code == 200
+    assert isinstance(response.json()["rows"], list)
+    assert len(response.json()["rows"]) == 2
+    assert response.json()["rows"][0]["name"] == "Asha"
+
+
+def test_preview_supports_offset_pagination(client):
+    rows = ["name,score"] + [
+        f"Student{i},{i * 10}" for i in range(1, 46)
+    ]
+    upload = upload_csv(client, "\n".join(rows).encode("utf-8"))
+    dataset_id = upload.json()["dataset_id"]
+
+    first_page = client.get(
+        f"/datasets/{dataset_id}/preview?limit=20&offset=0"
+    )
+    second_page = client.get(
+        f"/datasets/{dataset_id}/preview?limit=20&offset=20"
+    )
+    final_page = client.get(
+        f"/datasets/{dataset_id}/preview?limit=20&offset=40"
+    )
+
+    assert first_page.status_code == 200
+    assert first_page.json()["total_rows"] == 45
+    assert first_page.json()["offset"] == 0
+    assert first_page.json()["preview_count"] == 20
+    assert first_page.json()["rows"][0]["name"] == "Student1"
+
+    assert second_page.status_code == 200
+    assert second_page.json()["offset"] == 20
+    assert second_page.json()["preview_count"] == 20
+    assert second_page.json()["rows"][0]["name"] == "Student21"
+
+    assert final_page.status_code == 200
+    assert final_page.json()["preview_count"] == 5
+    assert final_page.json()["rows"][0]["name"] == "Student41"
+    assert final_page.json()["rows"][-1]["name"] == "Student45"
+
+
+def test_preview_offset_beyond_dataset_returns_empty_page(client):
+    upload = upload_csv(client)
+    dataset_id = upload.json()["dataset_id"]
+
+    response = client.get(
+        f"/datasets/{dataset_id}/preview?limit=20&offset=100"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["rows"] == []
+    assert response.json()["preview_count"] == 0
+    assert response.json()["total_rows"] == 3
+
+
+def test_preview_negative_offset_is_rejected(client):
+    upload = upload_csv(client)
+    dataset_id = upload.json()["dataset_id"]
+
+    response = client.get(
+        f"/datasets/{dataset_id}/preview?offset=-1"
+    )
+
+    assert response.status_code == 422
+
+
+def test_excel_upload_and_preview(client):
+    buffer = BytesIO()
+
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        pd.DataFrame({
+            "product": ["Laptop", "Phone"],
+            "price": [50000, 20000],
+        }).to_excel(writer, index=False)
+
+    response = client.post(
+        "/datasets/upload",
+        files={"file": ("products.xlsx", buffer.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+
+    assert response.status_code == 200
+
+    dataset_id = response.json()["dataset_id"]
+    preview = client.get(f"/datasets/{dataset_id}/preview")
+
+    assert preview.status_code == 200
+    assert isinstance(preview.json()["rows"], list)
+    assert preview.json()["preview_count"] == 2
+
+
+def test_unsupported_file_rejected(client):
+    response = client.post(
+        "/datasets/upload",
+        files={"file": ("notes.txt", b"hello", "text/plain")},
+    )
+
+    assert response.status_code == 400
+
+
+def test_empty_file_rejected(client):
+    response = upload_csv(client, b"", "empty.csv")
+
+    assert response.status_code == 400
+
+
+def test_invalid_csv_rejected(client):
+    response = upload_csv(client, b'"unfinished quote', "broken.csv")
+
+    assert response.status_code == 400
+
+
+def test_upload_size_limit(client):
+    response = upload_csv(
+        client,
+        b"x" * (MAX_UPLOAD_BYTES + 1),
+        "large.csv",
+    )
+
+    assert response.status_code == 400
+
+
+def test_invalid_dataset_id_rejected(client):
+    response = client.get("/datasets/not-a-uuid/summary")
+
+    assert response.status_code == 400
+
+
+def test_missing_dataset_returns_404(client):
+    response = client.get(
+        "/datasets/00000000-0000-0000-0000-000000000000/summary"
+    )
+
+    assert response.status_code == 404
+
+
+def test_preview_limit_validation(client):
+    upload = upload_csv(client)
+    dataset_id = upload.json()["dataset_id"]
+
+    response = client.get(
+        f"/datasets/{dataset_id}/preview?limit=101"
+    )
+
+    assert response.status_code == 422
+
+
+def test_cp1252_csv_upload_and_preview(client):
+    content = "name,city\nAndré,Café\n".encode("cp1252")
+    response = upload_csv(client, content, "international.csv")
+
+    assert response.status_code == 200
+
+    dataset_id = response.json()["dataset_id"]
+    preview = client.get(f"/datasets/{dataset_id}/preview")
+
+    assert preview.status_code == 200
+    assert preview.json()["rows"][0]["name"] == "André"
+    assert preview.json()["rows"][0]["city"] == "Café"
+
+
+def test_header_only_csv_rejected(client):
+    response = upload_csv(client, b"name,age\n", "headers-only.csv")
+
+    assert response.status_code == 400
+
+
+def test_blank_csv_rejected(client):
+    response = upload_csv(client, b"\n\n", "blank.csv")
+
+    assert response.status_code == 400
+
+
+def test_corrupted_excel_rejected(client):
+    response = client.post(
+        "/datasets/upload",
+        files={
+            "file": (
+                "corrupted.xlsx",
+                b"this is not a valid Excel workbook",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+
+    assert response.status_code == 400
+
+
+def test_failed_upload_write_removes_partial_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(dataset_service, "UPLOAD_DIR", tmp_path)
+
+    original_write_bytes = dataset_service.Path.write_bytes
+
+    def write_partial_then_fail(path, content):
+        original_write_bytes(path, content)
+        raise OSError("Simulated disk write failure")
+
+    monkeypatch.setattr(
+        dataset_service.Path,
+        "write_bytes",
+        write_partial_then_fail,
+    )
+
+    content = b"name,age\nAsha,21\n"
+
+    with pytest.raises(OSError, match="Simulated disk write failure"):
+        dataset_service.save_dataset("students.csv", content)
+
+    assert list(tmp_path.iterdir()) == []
