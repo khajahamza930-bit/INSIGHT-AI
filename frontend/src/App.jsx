@@ -618,7 +618,7 @@ function App() {
         throw new Error(result.detail || 'Prediction failed.')
       }
 
-      setPredictionResult(result)
+      setPredictionResult({ ...result, input: row, target_column: modelResult.target_column })
     } catch (predictError) {
       setPredictionError(
         predictError.message || 'Could not generate a prediction.',
@@ -1362,10 +1362,47 @@ function App() {
                       </div>
 
                       {modelResult.feature_columns.length > 0 ? (
+                        <>
+                        <div className="ml-prediction-progress">
+                          <div className="ml-prediction-progress-copy">
+                            <span>Input completion</span>
+                            <strong>
+                              {modelResult.feature_columns.filter(
+                                (column) => String(predictionValues[column] ?? '').trim() !== '',
+                              ).length}
+                              {' / '}
+                              {modelResult.feature_columns.length} fields filled
+                            </strong>
+                          </div>
+                          <div
+                            className="ml-prediction-progress-track"
+                            role="progressbar"
+                            aria-label="Prediction input completion"
+                            aria-valuemin={0}
+                            aria-valuemax={modelResult.feature_columns.length}
+                            aria-valuenow={modelResult.feature_columns.filter(
+                              (column) => String(predictionValues[column] ?? '').trim() !== '',
+                            ).length}
+                          >
+                            <div
+                              className="ml-prediction-progress-fill"
+                              style={{
+                                width: `${(modelResult.feature_columns.filter(
+                                  (column) => String(predictionValues[column] ?? '').trim() !== '',
+                                ).length / modelResult.feature_columns.length) * 100}%`,
+                              }}
+                            />
+                          </div>
+                          <small>Fields left blank will be sent as missing values.</small>
+                        </div>
                         <div className="ml-prediction-fields">
                           {modelResult.feature_columns.map((column) => (
                             <label className="ml-field" key={column}>
                               <span>{column}</span>
+                              <small className="ml-field-help">
+                                {summary.numeric_columns.includes(column) ? 'Number' : 'Text'}
+                                {' · Optional'}
+                              </small>
                               <input
                                 type={summary.numeric_columns.includes(column) ? 'number' : 'text'}
                                 step={summary.numeric_columns.includes(column) ? 'any' : undefined}
@@ -1383,6 +1420,7 @@ function App() {
                             </label>
                           ))}
                         </div>
+                      </>
                       ) : (
                         <p className="ml-empty">This model has no available feature fields.</p>
                       )}
@@ -1407,9 +1445,41 @@ function App() {
 
                       {predictionResult && (
                         <div className="ml-prediction-result" role="status">
-                          <span><CheckCircle2 size={16} /> Prediction result</span>
-                          <strong>{String(predictionResult.predictions?.[0] ?? 'No result')}</strong>
-                          <small>{predictionResult.count} prediction generated</small>
+                          <div className="ml-prediction-result-heading">
+                            <span><CheckCircle2 size={16} /> Prediction generated</span>
+                            <small>
+                              {predictionResult.task === 'classification' ? 'Classification' : 'Regression'}
+                              {' · Target: '}
+                              {predictionResult.target_column || modelResult.target_column}
+                            </small>
+                          </div>
+
+                          <strong>
+                            {typeof predictionResult.predictions?.[0] === 'number'
+                              ? predictionResult.predictions[0].toLocaleString(undefined, { maximumFractionDigits: 4 })
+                              : String(predictionResult.predictions?.[0] ?? 'No result')}
+                          </strong>
+
+                          <small>
+                            {predictionResult.count ?? predictionResult.predictions?.length ?? 0}{' '}
+                            {(predictionResult.count ?? predictionResult.predictions?.length ?? 0) === 1
+                              ? 'prediction generated'
+                              : 'predictions generated'}
+                          </small>
+
+                          {Object.keys(predictionResult.input || {}).length > 0 && (
+                            <div className="ml-prediction-inputs">
+                              <span>Input values used</span>
+                              <dl>
+                                {Object.entries(predictionResult.input).map(([column, value]) => (
+                                  <div className="ml-prediction-input" key={column}>
+                                    <dt>{column}</dt>
+                                    <dd>{value === null || value === '' ? 'Not provided' : String(value)}</dd>
+                                  </div>
+                                ))}
+                              </dl>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
