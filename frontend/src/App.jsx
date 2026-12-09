@@ -1209,7 +1209,8 @@ function App() {
 
                 <div className="ml-training-controls">
                   <label className="ml-field">
-                    <span>Target column</span>
+                    <span>What should the model predict?</span>
+                    <small className="ml-field-help">Choose the column you want INSIGHT-AI to estimate.</small>
                     <select
                       value={targetColumn}
                       onChange={(event) => {
@@ -1226,7 +1227,8 @@ function App() {
                   </label>
 
                   <label className="ml-field">
-                    <span>Machine learning task</span>
+                    <span>How should it make predictions?</span>
+                    <small className="ml-field-help">Automatic detection is recommended if you are unsure.</small>
                     <select
                       value={trainingTask}
                       onChange={(event) => {
@@ -1250,7 +1252,7 @@ function App() {
                     {training
                       ? <LoaderCircle className="spin" size={17} />
                       : <Play size={17} />}
-                    {training ? 'Training model...' : 'Train model'}
+                    {training ? 'Training model...' : 'Start training'}
                   </button>
                 </div>
 
@@ -1276,14 +1278,62 @@ function App() {
                       </span>
                     </div>
 
-                    <div className="ml-metrics-grid">
-                      {Object.entries(modelResult.metrics || {}).map(([metric, value]) => (
-                        <div className="ml-metric" key={metric}>
-                          <span>{metric.replaceAll('_', ' ')}</span>
-                          <strong>{Number(value).toFixed(4)}</strong>
-                        </div>
-                      ))}
+                    <div className="ml-simple-summary">
+                      <div className="ml-simple-summary-copy">
+                        <span className="ml-summary-eyebrow">MODEL PERFORMANCE</span>
+                        {modelResult.task === 'regression' ? (
+                          <>
+                            <strong>
+                              {Number(modelResult.metrics?.r2) < 0
+                                ? 'Needs improvement'
+                                : 'Performance measured'}
+                            </strong>
+                            <p>
+                              {Number(modelResult.metrics?.r2) < 0
+                                ? 'On this test split, the model performed worse than simply predicting the average target value.'
+                                : 'The model has been evaluated on unseen test rows. Check the detailed metrics to understand its prediction errors.'}
+                            </p>
+                          </>
+                        ) : (
+                          <>
+                            <strong>Classification results are ready</strong>
+                            <p>
+                              The model was evaluated using accuracy and weighted F1 on unseen test rows.
+                            </p>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="ml-summary-score">
+                        <span>{modelResult.task === 'classification' ? 'Accuracy' : 'R² score'}</span>
+                        <strong>
+                          {modelResult.task === 'classification'
+                            ? `${(Number(modelResult.metrics?.accuracy || 0) * 100).toFixed(1)}%`
+                            : Number(modelResult.metrics?.r2).toFixed(3)}
+                        </strong>
+                      </div>
                     </div>
+
+                    {modelResult.testing_rows < 10 && (
+                      <div className="ml-small-test-warning" role="note">
+                        <AlertCircle size={17} />
+                        <span>
+                          <strong>Limited test data:</strong> Only {modelResult.testing_rows} rows were used to evaluate this model. Treat these results as an initial experiment, not a reliable measure of real-world performance.
+                        </span>
+                      </div>
+                    )}
+
+                    <details className="ml-advanced-metrics">
+                      <summary>View technical metrics</summary>
+                      <div className="ml-metrics-grid">
+                        {Object.entries(modelResult.metrics || {}).map(([metric, value]) => (
+                          <div className="ml-metric" key={metric}>
+                            <span>{metric.replaceAll('_', ' ')}</span>
+                            <strong>{Number(value).toFixed(4)}</strong>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
 
                     <div className="ml-row-summary">
                       <span>Training rows <strong>{modelResult.training_rows.toLocaleString()}</strong></span>
@@ -1306,7 +1356,7 @@ function App() {
                       <div className="ml-prediction-heading">
                         <div>
                           <h4>Make a prediction</h4>
-                          <p>Enter values for the model's feature columns.</p>
+                          <p>Enter the details below for one new record. INSIGHT-AI will estimate {modelResult.target_column}.</p>
                         </div>
                         <Send size={18} />
                       </div>
