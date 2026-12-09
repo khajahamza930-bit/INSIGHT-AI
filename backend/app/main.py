@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from backend.app.services.dataset_service import (
     MAX_UPLOAD_BYTES,
+    get_column_distribution,
     get_eda_report,
     get_preview,
     get_summary,
@@ -57,6 +58,20 @@ def preview_dataset(
 ):
     try:
         return get_preview(dataset_id, limit, offset)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/datasets/{dataset_id}/distribution")
+def dataset_column_distribution(
+    dataset_id: str,
+    column: str = Query(..., min_length=1),
+    bins: int = Query(default=10, ge=5, le=50),
+):
+    try:
+        return get_column_distribution(dataset_id, column, bins)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

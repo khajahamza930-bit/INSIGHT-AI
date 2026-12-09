@@ -304,3 +304,76 @@ def get_summary(dataset_id: str) -> dict:
             for column in dataframe.select_dtypes(include="number").columns
         ],
     }
+
+def get_column_distribution(
+    dataset_id: str,
+    column: str,
+    bins: int = 10,
+) -> dict:
+    """Build a histogram from every usable value in a numeric column."""
+    import math
+    import numpy as np
+
+    if not 5 <= bins <= 50:
+        raise ValueError("Histogram bins must be between 5 and 50.")
+
+    dataframe = load_dataset(dataset_id)
+
+    if column not in dataframe.columns:
+        raise ValueError("The selected column does not exist.")
+
+    series = dataframe[column]
+    if (
+        not pd.api.types.is_numeric_dtype(series)
+        or pd.api.types.is_bool_dtype(series)
+    ):
+        raise ValueError("A numeric column must be selected.")
+
+    values = pd.to_numeric(series, errors="coerce").dropna()
+    values = values[np.isfinite(values.to_numpy(dtype=float))]
+
+    missing_count = int(series.isna().sum())
+    valid_count = int(len(values))
+    excluded_count = int(len(series) - missing_count - valid_count)
+
+    histogram_bins = []
+    minimum = None
+    maximum = None
+
+    if valid_count:
+        minimum = float(values.min())
+        maximum = float(values.max())
+        range_min, range_max = minimum, maximum
+
+        if math.isclose(range_min, range_max):
+            padding = max(abs(range_min) * 0.05, 0.5)
+            range_min -= padding
+            range_max += padding
+
+        counts, edges = np.histogram(
+            values.to_numpy(dtype=float),
+            bins=bins,
+            range=(range_min, range_max),
+        )
+
+        histogram_bins = [
+            {
+                "label": f"{edges[i]:.4g} - {edges[i + 1]:.4g}",
+                "lower_bound": float(edges[i]),
+                "upper_bound": float(edges[i + 1]),
+                "count": int(counts[i]),
+            }
+            for i in range(len(counts))
+        ]
+
+    return {
+        "dataset_id": dataset_id,
+        "column": column,
+        "total_rows": int(len(dataframe)),
+        "valid_count": valid_count,
+        "missing_count": missing_count,
+        "excluded_count": excluded_count,
+        "minimum": minimum,
+        "maximum": maximum,
+        "bins": histogram_bins,
+    }

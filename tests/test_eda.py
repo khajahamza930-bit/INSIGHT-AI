@@ -81,3 +81,74 @@ def test_eda_returns_404_for_missing_dataset(client):
         "/datasets/00000000-0000-0000-0000-000000000000/eda"
     )
     assert response.status_code == 404
+
+def test_distribution_uses_all_rows_and_returns_histogram_counts(client):
+    rows = ["value"] + [str(number) for number in range(1, 51)]
+    upload = upload_eda_csv(client, "\n".join(rows).encode("utf-8"))
+    assert upload.status_code == 200
+
+    dataset_id = upload.json()["dataset_id"]
+    response = client.get(
+        f"/datasets/{dataset_id}/distribution?column=value&bins=5"
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["total_rows"] == 50
+    assert result["valid_count"] == 50
+    assert result["missing_count"] == 0
+    assert len(result["bins"]) == 5
+    assert sum(item["count"] for item in result["bins"]) == 50
+
+
+def test_distribution_handles_missing_and_constant_values(client):
+    upload = upload_eda_csv(
+        client,
+        b"value,other\n5,a\n5,b\n,c\n5,d\n",
+    )
+    assert upload.status_code == 200
+
+    dataset_id = upload.json()["dataset_id"]
+    response = client.get(
+        f"/datasets/{dataset_id}/distribution?column=value&bins=8"
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["valid_count"] == 3
+    assert result["missing_count"] == 1
+    assert result["minimum"] == 5
+    assert result["maximum"] == 5
+    assert sum(item["count"] for item in result["bins"]) == 3
+
+
+def test_distribution_rejects_unknown_and_non_numeric_columns(client):
+    upload = upload_eda_csv(client, b"name,score\nAsha,90\nRahul,80\n")
+    dataset_id = upload.json()["dataset_id"]
+
+    unknown = client.get(
+        f"/datasets/{dataset_id}/distribution?column=missing"
+    )
+    non_numeric = client.get(
+        f"/datasets/{dataset_id}/distribution?column=name"
+    )
+
+    assert unknown.status_code == 400
+    assert non_numeric.status_code == 400
+
+
+def test_distribution_validates_bin_count(client):
+    upload = upload_eda_csv(client, b"value\n1\n2\n3\n")
+    dataset_id = upload.json()["dataset_id"]
+
+    response = client.get(
+        f"/datasets/{dataset_id}/distribution?column=value&bins=2"
+    )
+    assert response.status_code == 422
+
+
+def test_distribution_rejects_invalid_dataset_id(client):
+    response = client.get(
+        "/datasets/not-a-uuid/distribution?column=value"
+    )
+    assert response.status_code == 400

@@ -38,6 +38,8 @@ const API_BASE = import.meta.env.VITE_API_URL || ''
 function App() {
   const PREVIEW_PAGE_SIZE = 20
   const fileInputRef = useRef(null)
+  const datasetLoadRequestRef = useRef(0)
+  const distributionRequestRef = useRef(0)
   const [dataset, setDataset] = useState(null)
   const [summary, setSummary] = useState(null)
   const [edaReport, setEdaReport] = useState(null)
@@ -45,6 +47,11 @@ function App() {
   const [edaError, setEdaError] = useState('')
   const [preview, setPreview] = useState(null)
   const [previewPage, setPreviewPage] = useState(0)
+  const [distribution, setDistribution] = useState(null)
+  const [distributionColumn, setDistributionColumn] = useState('')
+  const [distributionBins, setDistributionBins] = useState(10)
+  const [distributionLoading, setDistributionLoading] = useState(false)
+  const [distributionError, setDistributionError] = useState('')
   const [loading, setLoading] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [error, setError] = useState('')
@@ -61,19 +68,13 @@ function App() {
   const [predictionError, setPredictionError] = useState('')
   const [predictionResult, setPredictionResult] = useState(null)
 
-  const numericColumn = summary?.numeric_columns?.[0]
-
-  const chartData = useMemo(() => {
-    if (!numericColumn || !preview?.rows) return []
-
-    return preview.rows
-      .map((row, index) => ({
-        name: `Row ${index + 1}`,
-        value: Number(row[numericColumn]),
-      }))
-      .filter((row) => Number.isFinite(row.value))
-      .slice(0, 20)
-  }, [numericColumn, preview])
+  const chartData = useMemo(
+    () => distribution?.bins?.map((item) => ({
+      name: item.label,
+      count: item.count,
+    })) || [],
+    [distribution],
+  )
 
   const filteredRows = useMemo(() => {
     if (!preview?.rows) return []
@@ -88,7 +89,52 @@ function App() {
     )
   }, [preview, search])
 
+  async function fetchDistribution(datasetId, column, bins = 10) {
+    const requestId = ++distributionRequestRef.current
+
+    if (!column) {
+      setDistribution(null)
+      setDistributionError('')
+      setDistributionLoading(false)
+      return
+    }
+
+    setDistributionLoading(true)
+    setDistributionError('')
+
+    try {
+      const params = new URLSearchParams({ column, bins: String(bins) })
+      const response = await fetch(
+        API_BASE + '/datasets/' + encodeURIComponent(datasetId) +
+        '/distribution?' + params.toString(),
+      )
+      const result = await response.json().catch(() => ({}))
+
+      if (requestId !== distributionRequestRef.current) return
+
+      if (!response.ok) {
+        throw new Error(result.detail || 'Could not generate this chart.')
+      }
+
+      setDistribution(result)
+    } catch (chartError) {
+      if (requestId !== distributionRequestRef.current) return
+
+      setDistribution(null)
+      setDistributionError(
+        chartError.message || 'Could not generate this chart.',
+      )
+    } finally {
+      if (requestId === distributionRequestRef.current) {
+        setDistributionLoading(false)
+      }
+    }
+  }
+
   async function loadDataset(datasetInfo) {
+    const requestId = ++datasetLoadRequestRef.current
+    distributionRequestRef.current += 1
+
     const [summaryResponse, previewResponse] = await Promise.all([
       fetch(`${API_BASE}/datasets/${datasetInfo.dataset_id}/summary`),
       fetch(
@@ -105,10 +151,19 @@ function App() {
       previewResponse.json(),
     ])
 
+    if (requestId !== datasetLoadRequestRef.current) return
+
     setDataset(datasetInfo)
     setSummary(summaryData)
     setPreview(previewData)
     setPreviewPage(0)
+
+    const firstNumericColumn = summaryData.numeric_columns?.[0] || ''
+    setDistributionColumn(firstNumericColumn)
+    setDistributionBins(10)
+    await fetchDistribution(datasetInfo.dataset_id, firstNumericColumn, 10)
+    if (requestId !== datasetLoadRequestRef.current) return
+
     setTargetColumn(summaryData.column_names?.at(-1) || '')
     setTrainingTask('auto')
     setModelResult(null)
@@ -127,6 +182,8 @@ function App() {
         `${API_BASE}/datasets/${datasetInfo.dataset_id}/eda`,
       )
       const edaData = await edaResponse.json().catch(() => ({}))
+
+      if (requestId !== datasetLoadRequestRef.current) return
 
       if (!edaResponse.ok) {
         throw new Error(edaData.detail || 'Automated analysis could not be loaded.')
@@ -152,11 +209,15 @@ function App() {
 
       setTargetColumn(recommendedTarget)
     } catch (edaLoadError) {
-      setEdaError(
-        edaLoadError.message || 'Could not load automated data analysis.',
-      )
+      if (requestId === datasetLoadRequestRef.current) {
+        setEdaError(
+          edaLoadError.message || 'Could not load automated data analysis.',
+        )
+      }
     } finally {
-      setEdaLoading(false)
+      if (requestId === datasetLoadRequestRef.current) {
+        setEdaLoading(false)
+      }
     }
   }
 
@@ -343,9 +404,17 @@ function App() {
   }
 
   function resetDataset() {
+    datasetLoadRequestRef.current += 1
+    distributionRequestRef.current += 1
+
     setDataset(null)
     setSummary(null)
     setPreview(null)
+    setDistribution(null)
+    setDistributionColumn('')
+    setDistributionBins(10)
+    setDistributionError('')
+    setDistributionLoading(false)
     setEdaReport(null)
     setEdaLoading(false)
     setEdaError('')
@@ -962,33 +1031,90 @@ function App() {
 
               <section className="analysis-grid">
                 <div className="content-card chart-card">
-                  <div className="card-heading">
+                  <div className="card-heading chart-card-heading">
                     <div>
                       <h3>Data distribution</h3>
-                      <p>{numericColumn ? `Preview of ${numericColumn}` : 'Numeric column analysis'}</p>
+                      <p>Histogram calculated from all dataset records</p>
                     </div>
-                    <span className="chart-badge">PREVIEW</span>
+                    <span className="chart-badge">FULL DATASET</span>
                   </div>
-                  {chartData.length > 0 ? (
-                    <div className="chart-container">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart data={chartData} margin={{ top: 12, right: 8, left: -18, bottom: 0 }}>
-                          <CartesianGrid stroke="#263343" strokeDasharray="3 5" vertical={false} />
-                          <XAxis dataKey="name" tick={{ fill: '#8291a5', fontSize: 11 }} axisLine={false} tickLine={false} />
-                          <YAxis tick={{ fill: '#8291a5', fontSize: 11 }} axisLine={false} tickLine={false} />
-                          <Tooltip
-                            contentStyle={{ background: '#111d2b', border: '1px solid #2b3b4e', borderRadius: 10, color: '#f0f5fb' }}
-                            cursor={{ fill: 'rgba(45, 212, 191, 0.07)' }}
-                          />
-                          <Bar dataKey="value" fill="#36cdb5" radius={[5, 5, 0, 0]} maxBarSize={30} />
-                        </BarChart>
-                      </ResponsiveContainer>
+
+                  {summary.numeric_columns.length > 0 && (
+                    <div className="chart-controls">
+                      <label className="chart-control">
+                        <span>Numeric column</span>
+                        <select
+                          value={distributionColumn}
+                          onChange={(event) => {
+                            const column = event.target.value
+                            setDistributionColumn(column)
+                            fetchDistribution(dataset.dataset_id, column, distributionBins)
+                          }}
+                          disabled={distributionLoading}
+                        >
+                          {summary.numeric_columns.map((column) => (
+                            <option key={column} value={column}>{column}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="chart-control chart-bin-control">
+                        <span>Histogram bins</span>
+                        <select
+                          value={distributionBins}
+                          onChange={(event) => {
+                            const bins = Number(event.target.value)
+                            setDistributionBins(bins)
+                            fetchDistribution(dataset.dataset_id, distributionColumn, bins)
+                          }}
+                          disabled={distributionLoading || !distributionColumn}
+                        >
+                          {[5, 8, 10, 15, 20, 30, 50].map((bins) => (
+                            <option key={bins} value={bins}>{bins} bins</option>
+                          ))}
+                        </select>
+                      </label>
                     </div>
+                  )}
+
+                  {distributionLoading ? (
+                    <div className="empty-chart">
+                      <LoaderCircle className="spin" size={25} />
+                      <strong>Building histogram...</strong>
+                      <span>Analysing every row in this dataset.</span>
+                    </div>
+                  ) : distributionError ? (
+                    <div className="empty-chart" role="alert">
+                      <AlertCircle size={25} />
+                      <strong>Chart unavailable</strong>
+                      <span>{distributionError}</span>
+                    </div>
+                  ) : chartData.length > 0 ? (
+                    <>
+                      <div className="chart-summary">
+                        <span><strong>{distribution.valid_count.toLocaleString()}</strong> numeric values</span>
+                        <span><strong>{distribution.missing_count.toLocaleString()}</strong> missing</span>
+                        <span><strong>{distribution.excluded_count.toLocaleString()}</strong> non-finite</span>
+                      </div>
+                      <div className="chart-container">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart data={chartData} margin={{ top: 12, right: 8, left: -18, bottom: 0 }}>
+                            <CartesianGrid stroke="#263343" strokeDasharray="3 5" vertical={false} />
+                            <XAxis dataKey="name" tick={{ fill: '#8291a5', fontSize: 10 }} axisLine={false} tickLine={false} interval="preserveStartEnd" />
+                            <YAxis allowDecimals={false} tick={{ fill: '#8291a5', fontSize: 11 }} axisLine={false} tickLine={false} />
+                            <Tooltip
+                              contentStyle={{ background: '#111d2b', border: '1px solid #2b3b4e', borderRadius: 10, color: '#f0f5fb' }}
+                              cursor={{ fill: 'rgba(45, 212, 191, 0.07)' }}
+                            />
+                            <Bar dataKey="count" name="Records" fill="#36cdb5" radius={[5, 5, 0, 0]} maxBarSize={42} />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </>
                   ) : (
                     <div className="empty-chart">
                       <BarChart3 size={28} />
-                      <strong>No numeric columns found</strong>
-                      <span>Upload a dataset with numeric fields to see a chart.</span>
+                      <strong>{summary.numeric_columns.length ? 'No numeric values to chart' : 'No numeric columns found'}</strong>
+                      <span>{summary.numeric_columns.length ? 'This column has no usable numeric values.' : 'Upload a dataset with numeric fields to see a distribution.'}</span>
                     </div>
                   )}
                 </div>

@@ -143,6 +143,13 @@
 .card-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .chart-badge { color: #64d8c5; background: #1a3d40; padding: 5px 8px; border-radius: 5px; font-size: 8px; letter-spacing: 1px; font-weight: 750; }
 .chart-container { height: 230px; margin-top: 17px; }
+.chart-controls { display: flex; align-items: end; gap: 12px; margin-top: 18px; }
+.chart-control { display: flex; flex-direction: column; gap: 6px; min-width: 0; flex: 1; }
+.chart-control > span { color: #aab8c9; font-size: 10px; font-weight: 600; }
+.chart-control select { width: 100%; min-height: 34px; padding: 7px 10px; border: 1px solid #2b3d50; border-radius: 7px; background: #0d1927; color: #e5edf5; font-size: 11px; }
+.chart-bin-control { max-width: 130px; }
+.chart-summary { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 15px; color: #8295a8; font-size: 9px; }
+.chart-summary strong { color: #dce7f0; font-size: 11px; }
 .empty-chart { height: 230px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 9px; color: #657c91; }
 .empty-chart strong { color: #b7c5d2; font-size: 11px; }
 .empty-chart span { color: #74889b; font-size: 10px; }
@@ -239,6 +246,8 @@ tbody tr:hover { background: #172a3b; }
   .dropzone { align-items: flex-start; }
   .stats-grid { grid-template-columns: repeat(2, 1fr); }
   .analysis-grid { grid-template-columns: 1fr; }
+  .chart-controls { flex-wrap: wrap; }
+  .chart-bin-control { max-width: none; }
   .dataset-banner { align-items: flex-start; flex-wrap: wrap; }
   .dataset-banner-actions { width: 100%; justify-content: space-between; }
   .table-heading { align-items: flex-start; flex-direction: column; }
