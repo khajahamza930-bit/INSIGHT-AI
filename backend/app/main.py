@@ -1,7 +1,9 @@
+﻿from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, File, HTTPException, Query, UploadFile
-from pydantic import BaseModel
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
 
 from backend.app.services.dataset_service import (
     MAX_UPLOAD_BYTES,
@@ -10,6 +12,11 @@ from backend.app.services.dataset_service import (
     get_preview,
     get_summary,
     save_dataset,
+)
+from backend.app.services.cleaning_service import (
+    clean_dataset,
+    get_download_path,
+    preview_cleaning,
 )
 from backend.app.services.ml_service import predict_model, train_model
 
@@ -21,6 +28,24 @@ class TrainingRequest(BaseModel):
 
 class PredictionRequest(BaseModel):
     rows: list[dict]
+
+
+class MissingValueOperation(BaseModel):
+    column: str
+    strategy: Literal["mean", "median", "mode", "constant", "drop_rows"]
+    value: str | int | float | bool | None = None
+
+
+class TypeConversionOperation(BaseModel):
+    column: str
+    dtype: Literal["string", "integer", "float", "datetime", "boolean"]
+
+
+class CleaningRequest(BaseModel):
+    missing_values: list[MissingValueOperation] = Field(default_factory=list)
+    drop_duplicates: bool = False
+    type_conversions: list[TypeConversionOperation] = Field(default_factory=list)
+
 
 app = FastAPI(
     title="INSIGHT AI",
@@ -87,6 +112,7 @@ def summarize_dataset(dataset_id: str):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+
 @app.get("/datasets/{dataset_id}/eda")
 def analyze_dataset(dataset_id: str):
     try:
@@ -96,6 +122,58 @@ def analyze_dataset(dataset_id: str):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+
+@app.post("/datasets/{dataset_id}/clean/preview")
+def preview_dataset_cleaning(
+    dataset_id: str,
+    request: CleaningRequest,
+):
+    try:
+        return preview_cleaning(
+            dataset_id,
+            request.model_dump(),
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/datasets/{dataset_id}/clean")
+def apply_dataset_cleaning(
+    dataset_id: str,
+    request: CleaningRequest,
+):
+    try:
+        return clean_dataset(
+            dataset_id,
+            request.model_dump(),
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/datasets/{dataset_id}/download")
+def download_dataset(dataset_id: str):
+    try:
+        path = get_download_path(dataset_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    media_type = (
+        "text/csv"
+        if path.suffix.lower() == ".csv"
+        else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    return FileResponse(
+        path,
+        media_type=media_type,
+        filename=f"dataset_{dataset_id}{path.suffix.lower()}",
+    )
 
 
 @app.post("/datasets/{dataset_id}/train")
@@ -111,6 +189,7 @@ def train_dataset_model(dataset_id: str, request: TrainingRequest):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+
 @app.post("/models/{model_id}/predict")
 def predict_with_model(model_id: str, request: PredictionRequest):
     try:
@@ -122,4 +201,3 @@ def predict_with_model(model_id: str, request: PredictionRequest):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-

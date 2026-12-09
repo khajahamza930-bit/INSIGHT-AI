@@ -8,6 +8,7 @@ import {
   ArrowUpRight,
   BarChart3,
   CheckCircle2,
+  Download,
   ChevronDown,
   CircleHelp,
   Database,
@@ -67,7 +68,13 @@ function App() {
   const [predicting, setPredicting] = useState(false)
   const [predictionError, setPredictionError] = useState('')
   const [predictionResult, setPredictionResult] = useState(null)
-
+  const [cleaningMissing, setCleaningMissing] = useState({})
+  const [cleaningTypes, setCleaningTypes] = useState({})
+  const [cleaningDropDuplicates, setCleaningDropDuplicates] = useState(false)
+  const [cleaningPreview, setCleaningPreview] = useState(null)
+  const [cleaningResult, setCleaningResult] = useState(null)
+  const [cleaningLoading, setCleaningLoading] = useState(false)
+  const [cleaningError, setCleaningError] = useState('')
   const chartData = useMemo(
     () => distribution?.bins?.map((item) => ({
       name: item.label,
@@ -297,6 +304,128 @@ function App() {
     }
   }
 
+  function buildCleaningPayload() {
+    const missing_values = Object.entries(cleaningMissing)
+      .filter(([, config]) => config.strategy && config.strategy !== 'none')
+      .map(([column, config]) => ({
+        column,
+        strategy: config.strategy,
+        ...(config.strategy === 'constant'
+          ? { value: config.value ?? '' }
+          : {}),
+      }))
+
+    const type_conversions = Object.entries(cleaningTypes)
+      .filter(([, dtype]) => dtype && dtype !== 'none')
+      .map(([column, dtype]) => ({ column, dtype }))
+
+    return {
+      missing_values,
+      type_conversions,
+      drop_duplicates: cleaningDropDuplicates,
+    }
+  }
+
+  function updateCleaningMissing(column, field, value) {
+    setCleaningMissing((current) => ({
+      ...current,
+      [column]: {
+        ...current[column],
+        [field]: value,
+      },
+    }))
+    setCleaningPreview(null)
+    setCleaningError('')
+  }
+
+  function updateCleaningType(column, value) {
+    setCleaningTypes((current) => ({
+      ...current,
+      [column]: value,
+    }))
+    setCleaningPreview(null)
+    setCleaningError('')
+  }
+
+  async function handleCleaningPreview() {
+    if (!dataset) return
+
+    const operations = buildCleaningPayload()
+
+    if (
+      !operations.drop_duplicates &&
+      operations.missing_values.length === 0 &&
+      operations.type_conversions.length === 0
+    ) {
+      setCleaningError('Choose at least one cleaning operation first.')
+      setCleaningPreview(null)
+      return
+    }
+
+    setCleaningLoading(true)
+    setCleaningError('')
+    setCleaningPreview(null)
+
+    try {
+      const response = await fetch(
+        `${API_BASE}/datasets/${dataset.dataset_id}/clean/preview`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(operations),
+        },
+      )
+
+      const result = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(result.detail || 'Could not preview these changes.')
+      }
+
+      setCleaningPreview(result)
+    } catch (previewError) {
+      setCleaningError(
+        previewError.message || 'Could not preview cleaning operations.',
+      )
+    } finally {
+      setCleaningLoading(false)
+    }
+  }
+
+  async function handleApplyCleaning() {
+    if (!dataset || !cleaningPreview) return
+
+    setCleaningLoading(true)
+    setCleaningError('')
+
+    try {
+      const response = await fetch(
+        `${API_BASE}/datasets/${dataset.dataset_id}/clean`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(buildCleaningPayload()),
+        },
+      )
+
+      const result = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(result.detail || 'Could not create the cleaned dataset.')
+      }
+
+      setCleaningResult(result)
+      setCleaningPreview(null)
+
+      await loadDataset(result)
+    } catch (applyError) {
+      setCleaningError(
+        applyError.message || 'Could not apply the cleaning operations.',
+      )
+    } finally {
+      setCleaningLoading(false)
+    }
+  }
   async function handleTrainModel() {
     if (!dataset || !targetColumn) return
 
@@ -688,6 +817,205 @@ function App() {
                 </div>
               </section>
 
+              <section className="content-card cleaning-studio-card">
+                <div className="card-heading">
+                  <div>
+                    <h3><Sparkles size={19} /> Data Cleaning Studio</h3>
+                    <p>Prepare a clean copy without changing your original dataset.</p>
+                  </div>
+                  <span className="chart-badge">DATA PREPARATION</span>
+                </div>
+
+                <div className="cleaning-info">
+                  <Database size={17} />
+                  <span>
+                    Original dataset: <strong>{dataset.filename}</strong>.
+                    Cleaning creates a separate downloadable file.
+                  </span>
+                </div>
+
+                <div className="cleaning-columns">
+                  {summary.column_names.map((column) => (
+                    <div className="cleaning-column-row" key={column}>
+                      <div className="cleaning-column-name">
+                        <strong>{column}</strong>
+                        <span>{summary.numeric_columns.includes(column) ? 'Numeric column' : 'Other column'}</span>
+                      </div>
+
+                      <label className="cleaning-field">
+                        <span>Missing values</span>
+                        <select
+                          value={cleaningMissing[column]?.strategy || 'none'}
+                          onChange={(event) =>
+                            updateCleaningMissing(column, 'strategy', event.target.value)
+                          }
+                          disabled={cleaningLoading}
+                        >
+                          <option value="none">No change</option>
+                          <option value="mean" disabled={!summary.numeric_columns.includes(column)}>Fill with mean</option>
+                          <option value="median" disabled={!summary.numeric_columns.includes(column)}>Fill with median</option>
+                          <option value="mode">Fill with mode</option>
+                          <option value="constant">Custom value</option>
+                          <option value="drop_rows">Drop rows with missing values</option>
+                        </select>
+                      </label>
+
+                      <label className="cleaning-field">
+                        <span>Convert data type</span>
+                        <select
+                          value={cleaningTypes[column] || 'none'}
+                          onChange={(event) => updateCleaningType(column, event.target.value)}
+                          disabled={cleaningLoading}
+                        >
+                          <option value="none">Keep current type</option>
+                          <option value="string">Text</option>
+                          <option value="integer">Integer</option>
+                          <option value="float">Decimal number</option>
+                          <option value="datetime">Date / time</option>
+                          <option value="boolean">Boolean (true / false)</option>
+                        </select>
+                      </label>
+
+                      {cleaningMissing[column]?.strategy === 'constant' && (
+                        <label className="cleaning-field cleaning-constant-field">
+                          <span>Replacement value</span>
+                          <input
+                            type="text"
+                            value={cleaningMissing[column]?.value ?? ''}
+                            placeholder="Enter replacement value"
+                            onChange={(event) =>
+                              updateCleaningMissing(column, 'value', event.target.value)
+                            }
+                            disabled={cleaningLoading}
+                          />
+                        </label>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <label className="cleaning-duplicate-option">
+                  <input
+                    type="checkbox"
+                    checked={cleaningDropDuplicates}
+                    onChange={(event) => {
+                      setCleaningDropDuplicates(event.target.checked)
+                      setCleaningPreview(null)
+                      setCleaningError('')
+                    }}
+                    disabled={cleaningLoading}
+                  />
+                  <span>
+                    <strong>Remove duplicate rows</strong>
+                    <small>Keep the first occurrence of each duplicate row.</small>
+                  </span>
+                </label>
+
+                {cleaningError && (
+                  <div className="ml-message ml-error" role="alert">
+                    <AlertCircle size={17} />
+                    <span>{cleaningError}</span>
+                  </div>
+                )}
+
+                <div className="cleaning-actions">
+                  <button
+                    className="secondary-button cleaning-preview-button"
+                    onClick={handleCleaningPreview}
+                    disabled={cleaningLoading}
+                  >
+                    {cleaningLoading
+                      ? <LoaderCircle className="spin" size={16} />
+                      : <BarChart3 size={16} />}
+                    {cleaningLoading ? 'Processing...' : 'Preview changes'}
+                  </button>
+
+                  <button
+                    className="primary-button"
+                    onClick={handleApplyCleaning}
+                    disabled={cleaningLoading || !cleaningPreview}
+                  >
+                    {cleaningLoading
+                      ? <LoaderCircle className="spin" size={16} />
+                      : <CheckCircle2 size={16} />}
+                    Apply and create cleaned copy
+                  </button>
+                </div>
+
+                {cleaningPreview && (
+                  <div className="cleaning-preview-panel">
+                    <div className="cleaning-preview-heading">
+                      <div>
+                        <h4>Cleaning preview</h4>
+                        <p>Review the estimated changes before applying them.</p>
+                      </div>
+                      <span className="chart-badge">PREVIEW</span>
+                    </div>
+
+                    <div className="cleaning-metrics">
+                      <div>
+                        <span>Rows</span>
+                        <strong>{cleaningPreview.before?.rows ?? 0} → {cleaningPreview.after?.rows ?? 0}</strong>
+                      </div>
+                      <div>
+                        <span>Missing values</span>
+                        <strong>{cleaningPreview.before?.missing_values ?? 0} → {cleaningPreview.after?.missing_values ?? 0}</strong>
+                      </div>
+                      <div>
+                        <span>Duplicate rows</span>
+                        <strong>{cleaningPreview.before?.duplicate_rows ?? 0} → {cleaningPreview.after?.duplicate_rows ?? 0}</strong>
+                      </div>
+                    </div>
+
+                    {cleaningPreview.preview?.rows?.length > 0 && (
+                      <div className="cleaning-table-wrap">
+                        <table className="cleaning-table">
+                          <thead>
+                            <tr>
+                              {cleaningPreview.preview.columns.map((column) => (
+                                <th key={column}>{column}</th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {cleaningPreview.preview.rows.map((row, index) => (
+                              <tr key={index}>
+                                {cleaningPreview.preview.columns.map((column) => (
+                                  <td key={column}>
+                                    {row[column] === null || row[column] === ''
+                                      ? '—'
+                                      : String(row[column])}
+                                  </td>
+                                ))}
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {cleaningResult && dataset.dataset_id === cleaningResult.dataset_id && (
+                  <div className="cleaning-result-panel">
+                    <div>
+                      <CheckCircle2 size={19} />
+                      <div>
+                        <strong>Cleaned dataset created successfully</strong>
+                        <span>{cleaningResult.filename} · {cleaningResult.rows} rows · {cleaningResult.columns} columns</span>
+                      </div>
+                    </div>
+                    <a
+                      className="primary-button cleaning-download-button"
+                      href={API_BASE + cleaningResult.download_url}
+                      download
+                    >
+                      <Download size={16} />
+                      Download cleaned file
+                    </a>
+                  </div>
+                )}
+              </section>
               <section className="content-card ml-studio-card">
                 <div className="card-heading">
                   <div>
