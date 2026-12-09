@@ -1,9 +1,8 @@
-import { useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   BrainCircuit,
   Play,
-  Send,
   AlertCircle,
   ArrowUpRight,
   BarChart3,
@@ -23,18 +22,15 @@ import {
   Upload,
   X,
 } from 'lucide-react'
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
+
+import MLMetricGuide from './MLMetricGuide.jsx'
+
+import MLPredictionPanel from './MLPredictionPanel.jsx'
 import './App.css'
 
 const API_BASE = import.meta.env.VITE_API_URL || ''
+
+const DistributionChart = lazy(() => import('./DistributionChart.jsx'))
 
 function App() {
   const PREVIEW_PAGE_SIZE = 20
@@ -1377,162 +1373,7 @@ function App() {
                       </div>
                     )}
 
-                    <section className="ml-metric-guide" aria-label="Model reliability">
-  <div className="ml-metric-guide-heading">
-    <h5>How reliable is this evaluation?</h5>
-    <p>These checks describe the test data and compare your model with a simple baseline. They do not guarantee future performance.</p>
-  </div>
-
-  <div className="ml-metric-guide-grid">
-    <article className="ml-metric-guide-card">
-      <div className="ml-metric-guide-topline">
-        <strong>Test sample size</strong>
-        <span>Evaluation data</span>
-      </div>
-      <strong className="ml-metric-guide-value">
-        {modelResult.evaluation?.sample_size === 'limited'
-          ? 'Limited'
-          : modelResult.evaluation?.sample_size === 'small'
-            ? 'Small'
-            : 'Larger'}
-      </strong>
-      <p>
-        {modelResult.evaluation?.evaluation_rows} unseen rows were tested.
-        They represent {modelResult.evaluation?.evaluation_coverage}% of the usable dataset.
-        {modelResult.evaluation?.sample_size !== 'larger'
-          ? ' More test examples can provide a more stable performance estimate.'
-          : ' A larger sample is helpful, but it must also represent real-world data.'}
-      </p>
-    </article>
-
-    <article className="ml-metric-guide-card">
-      <div className="ml-metric-guide-topline">
-        <strong>Baseline comparison</strong>
-        <span>Same test rows</span>
-      </div>
-      <strong className="ml-metric-guide-value">
-        {modelResult.evaluation?.beats_baseline
-          ? 'Above baseline'
-          : 'Did not beat baseline'}
-      </strong>
-      <p>
-        {modelResult.task === 'classification'
-          ? `A simple majority-class predictor scored ${(Number(modelResult.evaluation?.baseline_value ?? 0) * 100).toFixed(1)}% accuracy. Your model scored ${(Number(modelResult.evaluation?.model_value ?? 0) * 100).toFixed(1)}%.`
-          : `A predictor using the training-set average had an MAE of ${Number(modelResult.evaluation?.baseline_value ?? 0).toFixed(3)}. Your model's MAE is ${Number(modelResult.evaluation?.model_value ?? 0).toFixed(3)}. Lower is better.`}
-      </p>
-    </article>
-
-    {modelResult.task === 'classification' && (
-      <article className="ml-metric-guide-card">
-        <div className="ml-metric-guide-topline">
-          <strong>Test-set class balance</strong>
-          <span>Actual test rows</span>
-        </div>
-        <div className="ml-metric-guide-value">
-          {modelResult.evaluation?.minority_class_share}%
-        </div>
-        <p>Smallest class share in the test set.</p>
-        {modelResult.evaluation?.class_distribution?.map((item) => (
-          <p key={item.label}>
-            <strong>{item.label}:</strong> {item.count} rows ({item.percentage}%)
-          </p>
-        ))}
-        {modelResult.evaluation?.class_imbalance_warning && (
-          <p>
-            <strong>Imbalance warning:</strong> One class represents less than
-            10% of test rows. Accuracy may hide weak performance for that class.
-          </p>
-        )}
-      </article>
-    )}
-  </div>
-</section>
-<section className="ml-metric-guide" aria-label="Metric explanations">
-                      <div className="ml-metric-guide-heading">
-                        <h5>Understand your model's performance</h5>
-                        <p>These scores explain how the model performed on unseen test data.</p>
-                      </div>
-
-                      {modelResult.task === 'classification' ? (
-                        <div className="ml-metric-guide-grid">
-                          <article className="ml-metric-guide-card">
-                            <div className="ml-metric-guide-topline">
-                              <strong>Accuracy</strong>
-                              <span>Higher is better</span>
-                            </div>
-                            <strong className="ml-metric-guide-value">
-                              {(Number(modelResult.metrics?.accuracy ?? 0) * 100).toFixed(1)}%
-                            </strong>
-                            <p>
-                              The percentage of test predictions the model got correct.
-                              A high score is useful, but accuracy can hide poor results
-                              for rare categories when the dataset is imbalanced.
-                            </p>
-                          </article>
-
-                          <article className="ml-metric-guide-card">
-                            <div className="ml-metric-guide-topline">
-                              <strong>Weighted F1-score</strong>
-                              <span>Higher is better</span>
-                            </div>
-                            <strong className="ml-metric-guide-value">
-                              {(Number(modelResult.metrics?.f1_weighted ?? 0) * 100).toFixed(1)}%
-                            </strong>
-                            <p>
-                              Combines precision and recall for each category, giving
-                              more weight to categories with more test examples.
-                              It provides a broader view than accuracy alone.
-                            </p>
-                          </article>
-                        </div>
-                      ) : (
-                        <div className="ml-metric-guide-grid">
-                          <article className="ml-metric-guide-card">
-                            <div className="ml-metric-guide-topline">
-                              <strong>MAE</strong>
-                              <span>Lower is better</span>
-                            </div>
-                            <strong className="ml-metric-guide-value">
-                              {Number(modelResult.metrics?.mae ?? 0).toFixed(3)}
-                            </strong>
-                            <p>
-                              Mean Absolute Error shows the average size of prediction
-                              errors. It is measured in the same units as your target column.
-                            </p>
-                          </article>
-
-                          <article className="ml-metric-guide-card">
-                            <div className="ml-metric-guide-topline">
-                              <strong>RMSE</strong>
-                              <span>Lower is better</span>
-                            </div>
-                            <strong className="ml-metric-guide-value">
-                              {Number(modelResult.metrics?.rmse ?? 0).toFixed(3)}
-                            </strong>
-                            <p>
-                              Root Mean Squared Error also measures prediction errors,
-                              but penalizes larger mistakes more strongly. It uses the
-                              same units as your target column.
-                            </p>
-                          </article>
-
-                          <article className="ml-metric-guide-card">
-                            <div className="ml-metric-guide-topline">
-                              <strong>R² score</strong>
-                              <span>Closer to 1 is better</span>
-                            </div>
-                            <strong className="ml-metric-guide-value">
-                              {Number(modelResult.metrics?.r2 ?? 0).toFixed(3)}
-                            </strong>
-                            <p>
-                              Shows how much variation in the target the model explains.
-                              A score of 0 matches the average-value baseline; a negative
-                              score means the model performed worse than that baseline.
-                            </p>
-                          </article>
-                        </div>
-                      )}
-                    </section>
+                    <MLMetricGuide modelResult={modelResult} />
                     <details className="ml-advanced-metrics">
                       <summary>View technical metrics</summary>
                       <div className="ml-metrics-grid">
@@ -1562,137 +1403,16 @@ function App() {
                       </div>
                     )}
 
-                    <div className="ml-prediction-panel">
-                      <div className="ml-prediction-heading">
-                        <div>
-                          <h4>Make a prediction</h4>
-                          <p>Enter the details below for one new record. INSIGHT-AI will estimate {modelResult.target_column}.</p>
-                        </div>
-                        <Send size={18} />
-                      </div>
-
-                      {modelResult.feature_columns.length > 0 ? (
-                        <>
-                        <div className="ml-prediction-progress">
-                          <div className="ml-prediction-progress-copy">
-                            <span>Input completion</span>
-                            <strong>
-                              {modelResult.feature_columns.filter(
-                                (column) => String(predictionValues[column] ?? '').trim() !== '',
-                              ).length}
-                              {' / '}
-                              {modelResult.feature_columns.length} fields filled
-                            </strong>
-                          </div>
-                          <div
-                            className="ml-prediction-progress-track"
-                            role="progressbar"
-                            aria-label="Prediction input completion"
-                            aria-valuemin={0}
-                            aria-valuemax={modelResult.feature_columns.length}
-                            aria-valuenow={modelResult.feature_columns.filter(
-                              (column) => String(predictionValues[column] ?? '').trim() !== '',
-                            ).length}
-                          >
-                            <div
-                              className="ml-prediction-progress-fill"
-                              style={{
-                                width: `${(modelResult.feature_columns.filter(
-                                  (column) => String(predictionValues[column] ?? '').trim() !== '',
-                                ).length / modelResult.feature_columns.length) * 100}%`,
-                              }}
-                            />
-                          </div>
-                          <small>Fields left blank will be sent as missing values.</small>
-                        </div>
-                        <div className="ml-prediction-fields">
-                          {modelResult.feature_columns.map((column) => (
-                            <label className="ml-field" key={column}>
-                              <span>{column}</span>
-                              <small className="ml-field-help">
-                                {summary.numeric_columns.includes(column) ? 'Number' : 'Text'}
-                                {' · Optional'}
-                              </small>
-                              <input
-                                type={summary.numeric_columns.includes(column) ? 'number' : 'text'}
-                                step={summary.numeric_columns.includes(column) ? 'any' : undefined}
-                                value={predictionValues[column] ?? ''}
-                                onChange={(event) => {
-                                  setPredictionValues((current) => ({
-                                    ...current,
-                                    [column]: event.target.value,
-                                  }))
-                                  setPredictionResult(null)
-                                }}
-                                placeholder={`Enter ${column}`}
-                                disabled={predicting}
-                              />
-                            </label>
-                          ))}
-                        </div>
-                      </>
-                      ) : (
-                        <p className="ml-empty">This model has no available feature fields.</p>
-                      )}
-
-                      {predictionError && (
-                        <div className="ml-message ml-error" role="alert">
-                          <AlertCircle size={17} />
-                          <span>{predictionError}</span>
-                        </div>
-                      )}
-
-                      <button
-                        className="primary-button ml-predict-button"
-                        onClick={handlePredict}
-                        disabled={predicting || modelResult.feature_columns.length === 0}
-                      >
-                        {predicting
-                          ? <LoaderCircle className="spin" size={17} />
-                          : <Sparkles size={17} />}
-                        {predicting ? 'Generating prediction...' : 'Generate prediction'}
-                      </button>
-
-                      {predictionResult && (
-                        <div className="ml-prediction-result" role="status">
-                          <div className="ml-prediction-result-heading">
-                            <span><CheckCircle2 size={16} /> Prediction generated</span>
-                            <small>
-                              {predictionResult.task === 'classification' ? 'Classification' : 'Regression'}
-                              {' · Target: '}
-                              {predictionResult.target_column || modelResult.target_column}
-                            </small>
-                          </div>
-
-                          <strong>
-                            {typeof predictionResult.predictions?.[0] === 'number'
-                              ? predictionResult.predictions[0].toLocaleString(undefined, { maximumFractionDigits: 4 })
-                              : String(predictionResult.predictions?.[0] ?? 'No result')}
-                          </strong>
-
-                          <small>
-                            {predictionResult.count ?? predictionResult.predictions?.length ?? 0}{' '}
-                            {(predictionResult.count ?? predictionResult.predictions?.length ?? 0) === 1
-                              ? 'prediction generated'
-                              : 'predictions generated'}
-                          </small>
-
-                          {Object.keys(predictionResult.input || {}).length > 0 && (
-                            <div className="ml-prediction-inputs">
-                              <span>Input values used</span>
-                              <dl>
-                                {Object.entries(predictionResult.input).map(([column, value]) => (
-                                  <div className="ml-prediction-input" key={column}>
-                                    <dt>{column}</dt>
-                                    <dd>{value === null || value === '' ? 'Not provided' : String(value)}</dd>
-                                  </div>
-                                ))}
-                              </dl>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                                        <MLPredictionPanel
+                      modelResult={modelResult}
+                      summary={summary}
+                      predictionValues={predictionValues}
+                      setPredictionValues={setPredictionValues}
+                      predicting={predicting}
+                      predictionError={predictionError}
+                      predictionResult={predictionResult}
+                      handlePredict={handlePredict}
+                    />
                   </div>
                 )}
               </section>
@@ -1936,18 +1656,9 @@ function App() {
                         <span><strong>{distribution.excluded_count.toLocaleString()}</strong> non-finite</span>
                       </div>
                       <div className="chart-container">
-                        <ResponsiveContainer width="100%" height="100%">
-                          <BarChart data={chartData} margin={{ top: 12, right: 8, left: -18, bottom: 0 }}>
-                            <CartesianGrid stroke="#263343" strokeDasharray="3 5" vertical={false} />
-                            <XAxis dataKey="name" tick={{ fill: '#8291a5', fontSize: 10 }} axisLine={false} tickLine={false} interval="preserveStartEnd" />
-                            <YAxis allowDecimals={false} tick={{ fill: '#8291a5', fontSize: 11 }} axisLine={false} tickLine={false} />
-                            <Tooltip
-                              contentStyle={{ background: '#111d2b', border: '1px solid #2b3b4e', borderRadius: 10, color: '#f0f5fb' }}
-                              cursor={{ fill: 'rgba(45, 212, 191, 0.07)' }}
-                            />
-                            <Bar dataKey="count" name="Records" fill="#36cdb5" radius={[5, 5, 0, 0]} maxBarSize={42} />
-                          </BarChart>
-                        </ResponsiveContainer>
+                        <Suspense fallback={<div className="empty-chart">Loading chart...</div>}>
+                          <DistributionChart data={chartData} />
+                        </Suspense>
                       </div>
                     </>
                   ) : (
