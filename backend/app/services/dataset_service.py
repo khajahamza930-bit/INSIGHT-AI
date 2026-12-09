@@ -1,4 +1,5 @@
 import json
+import os
 from io import BytesIO
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -48,7 +49,13 @@ def save_dataset(filename: str, content: bytes) -> dict:
     dataset_id = str(uuid4())
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     destination = UPLOAD_DIR / f"{dataset_id}{extension}"
-    destination.write_bytes(content)
+    temporary = UPLOAD_DIR / f".{dataset_id}{extension}.tmp"
+
+    try:
+        temporary.write_bytes(content)
+        os.replace(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
 
     return {
         "dataset_id": dataset_id,
@@ -142,6 +149,11 @@ def get_eda_report(dataset_id: str) -> dict:
                 missing_count / row_count * 100, 2
             ) if row_count else 0.0,
             "unique_values": int(series.nunique(dropna=True)),
+            "all_missing": bool(missing_count == row_count),
+            "constant": bool(
+                missing_count < row_count
+                and series.nunique(dropna=True) <= 1
+            ),
         }
 
         if pd.api.types.is_numeric_dtype(series):
@@ -188,6 +200,97 @@ def get_eda_report(dataset_id: str) -> dict:
 
         column_reports.append(report)
 
+
+    constant_columns = [
+        item["name"] for item in column_reports if item["constant"]
+    ]
+    all_missing_columns = [
+        item["name"] for item in column_reports if item["all_missing"]
+    ]
+    low_information_columns = set(constant_columns + all_missing_columns)
+
+    completeness_score = (
+        100 * (1 - missing_total / total_cells)
+        if total_cells else 0.0
+    )
+    duplicate_free_score = (
+        100 * (1 - duplicate_total / row_count)
+        if row_count else 0.0
+    )
+    column_usability_score = (
+        100 * (1 - len(low_information_columns) / column_count)
+        if column_count else 0.0
+    )
+
+    quality_score = round(
+        completeness_score * 0.50
+        + duplicate_free_score * 0.25
+        + column_usability_score * 0.25
+    )
+
+    if quality_score >= 90:
+        quality_grade = "Excellent"
+    elif quality_score >= 75:
+        quality_grade = "Good"
+    elif quality_score >= 60:
+        quality_grade = "Fair"
+    else:
+        quality_grade = "Needs attention"
+
+    recommendations = []
+
+    if missing_total:
+        recommendations.append({
+            "type": "missing_values",
+            "title": "Review missing values",
+            "description": (
+                f"{missing_total} cells are missing. Review affected "
+                "columns and choose an appropriate imputation or "
+                "removal strategy."
+            ),
+        })
+
+    if duplicate_total:
+        recommendations.append({
+            "type": "duplicate_rows",
+            "title": "Review duplicate records",
+            "description": (
+                f"{duplicate_total} duplicate rows were found. "
+                "Check whether they represent repeated records "
+                "before removing them."
+            ),
+        })
+
+    if constant_columns:
+        recommendations.append({
+            "type": "constant_columns",
+            "title": "Review constant columns",
+            "description": (
+                "These columns contain only one distinct "
+                f"non-missing value: {', '.join(constant_columns)}."
+            ),
+        })
+
+    if all_missing_columns:
+        recommendations.append({
+            "type": "empty_columns",
+            "title": "Review entirely empty columns",
+            "description": (
+                "These columns contain no usable values: "
+                f"{', '.join(all_missing_columns)}."
+            ),
+        })
+
+    if outlier_total:
+        recommendations.append({
+            "type": "outliers",
+            "title": "Investigate potential outliers",
+            "description": (
+                f"{outlier_total} potential outlier values were found. "
+                "Verify whether they are valid observations before "
+                "changing or removing them."
+            ),
+        })
     correlations = []
 
     if len(numeric_names) >= 2:
@@ -276,6 +379,18 @@ def get_eda_report(dataset_id: str) -> dict:
             "numeric_columns": len(numeric_names),
             "categorical_columns": column_count - len(numeric_names),
             "total_outliers": outlier_total,
+        },
+        "quality": {
+            "score": quality_score,
+            "grade": quality_grade,
+            "components": {
+                "completeness": round(completeness_score, 2),
+                "duplicate_free": round(duplicate_free_score, 2),
+                "column_usability": round(column_usability_score, 2),
+            },
+            "constant_columns": constant_columns,
+            "all_missing_columns": all_missing_columns,
+            "recommendations": recommendations,
         },
         "columns": column_reports,
         "correlations": correlations,

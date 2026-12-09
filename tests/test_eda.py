@@ -152,3 +152,64 @@ def test_distribution_rejects_invalid_dataset_id(client):
         "/datasets/not-a-uuid/distribution?column=value"
     )
     assert response.status_code == 400
+
+def test_eda_reports_quality_score_and_low_information_columns(client):
+    upload = upload_eda_csv(
+        client,
+        b"name,constant,empty,value\n"
+        b"A,5,,1\n"
+        b"A,5,,1\n"
+        b"B,5,,2\n",
+    )
+    assert upload.status_code == 200
+
+    dataset_id = upload.json()["dataset_id"]
+    response = client.get(f"/datasets/{dataset_id}/eda")
+
+    assert response.status_code == 200
+    report = response.json()
+    quality = report["quality"]
+
+    assert quality["score"] == 67
+    assert quality["grade"] == "Fair"
+    assert quality["components"]["completeness"] == 75.0
+    assert quality["components"]["duplicate_free"] == 66.67
+    assert quality["components"]["column_usability"] == 50.0
+
+    assert quality["constant_columns"] == ["constant"]
+    assert quality["all_missing_columns"] == ["empty"]
+
+    recommendation_types = {
+        item["type"] for item in quality["recommendations"]
+    }
+    assert {
+        "missing_values",
+        "duplicate_rows",
+        "constant_columns",
+        "empty_columns",
+    }.issubset(recommendation_types)
+
+
+def test_eda_quality_score_is_perfect_for_clean_data(client):
+    upload = upload_eda_csv(
+        client,
+        b"name,score\nAsha,90\nRahul,80\nZoya,85\n",
+    )
+    assert upload.status_code == 200
+
+    dataset_id = upload.json()["dataset_id"]
+    response = client.get(f"/datasets/{dataset_id}/eda")
+
+    assert response.status_code == 200
+    quality = response.json()["quality"]
+
+    assert quality["score"] == 100
+    assert quality["grade"] == "Excellent"
+    assert quality["components"] == {
+        "completeness": 100.0,
+        "duplicate_free": 100.0,
+        "column_usability": 100.0,
+    }
+    assert quality["constant_columns"] == []
+    assert quality["all_missing_columns"] == []
+    assert quality["recommendations"] == []

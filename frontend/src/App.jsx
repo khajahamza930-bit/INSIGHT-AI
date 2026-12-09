@@ -1127,6 +1127,49 @@ function App() {
                     </div>
                     <Activity size={18} className="muted-icon" />
                   </div>
+
+                  {edaReport?.quality && (
+                    <div className="quality-score-panel">
+                      <div className="quality-score-heading">
+                        <div>
+                          <span className="quality-eyebrow">OVERALL QUALITY SCORE</span>
+                          <strong className="quality-score-value">{edaReport.quality.score}<small>/100</small></strong>
+                        </div>
+                        <span className="quality-grade">{edaReport.quality.grade}</span>
+                      </div>
+
+                      <div className="quality-track">
+                        <span style={{ width: `${edaReport.quality.score}%` }} />
+                      </div>
+
+                      <div className="quality-components">
+                        <div>
+                          <span>Completeness</span>
+                          <strong>{edaReport.quality.components.completeness.toFixed(1)}%</strong>
+                        </div>
+                        <div className="quality-component-track">
+                          <span style={{ width: `${edaReport.quality.components.completeness}%` }} />
+                        </div>
+
+                        <div>
+                          <span>Duplicate-free</span>
+                          <strong>{edaReport.quality.components.duplicate_free.toFixed(1)}%</strong>
+                        </div>
+                        <div className="quality-component-track">
+                          <span style={{ width: `${edaReport.quality.components.duplicate_free}%` }} />
+                        </div>
+
+                        <div>
+                          <span>Column usability</span>
+                          <strong>{edaReport.quality.components.column_usability.toFixed(1)}%</strong>
+                        </div>
+                        <div className="quality-component-track">
+                          <span style={{ width: `${edaReport.quality.components.column_usability}%` }} />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="quality-total">
                     <strong>{summary.total_missing_values === 0 ? '100%' : `${Math.max(0, Math.round((1 - summary.total_missing_values / Math.max(1, summary.rows * summary.columns)) * 100))}%`}</strong>
                     <span>Completeness estimate</span>
@@ -1139,6 +1182,42 @@ function App() {
                     <div><span><i className="quality-dot orange-dot" /> Missing cells</span><strong>{summary.total_missing_values.toLocaleString()}</strong></div>
                     <div><span><i className="quality-dot purple-dot" /> Numeric fields</span><strong>{summary.numeric_columns.length}</strong></div>
                   </div>
+
+                  {edaReport?.quality && (
+                    <>
+                      {(edaReport.quality.constant_columns.length > 0 || edaReport.quality.all_missing_columns.length > 0) && (
+                        <div className="quality-flags">
+                          <h4>Columns to review</h4>
+                          {edaReport.quality.constant_columns.length > 0 && (
+                            <div>
+                              <span>Constant columns</span>
+                              <p>{edaReport.quality.constant_columns.join(', ')}</p>
+                            </div>
+                          )}
+                          {edaReport.quality.all_missing_columns.length > 0 && (
+                            <div>
+                              <span>Entirely empty columns</span>
+                              <p>{edaReport.quality.all_missing_columns.join(', ')}</p>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {edaReport.quality.recommendations.length > 0 && (
+                        <div className="quality-recommendations">
+                          <h4>Recommended actions</h4>
+                          <ul>
+                            {edaReport.quality.recommendations.map((recommendation, index) => (
+                              <li key={`${index}-${recommendation.type}`}>
+  <strong>{recommendation.title}</strong>
+  <p>{recommendation.description}</p>
+</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
               </section>
 

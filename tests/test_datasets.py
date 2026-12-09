@@ -1,7 +1,9 @@
 from io import BytesIO
 
 import pandas as pd
+import pytest
 
+from backend.app.services import dataset_service
 from backend.app.services.dataset_service import MAX_UPLOAD_BYTES
 
 
@@ -188,3 +190,67 @@ def test_preview_limit_validation(client):
     )
 
     assert response.status_code == 422
+
+
+def test_cp1252_csv_upload_and_preview(client):
+    content = "name,city\nAndré,Café\n".encode("cp1252")
+    response = upload_csv(client, content, "international.csv")
+
+    assert response.status_code == 200
+
+    dataset_id = response.json()["dataset_id"]
+    preview = client.get(f"/datasets/{dataset_id}/preview")
+
+    assert preview.status_code == 200
+    assert preview.json()["rows"][0]["name"] == "André"
+    assert preview.json()["rows"][0]["city"] == "Café"
+
+
+def test_header_only_csv_rejected(client):
+    response = upload_csv(client, b"name,age\n", "headers-only.csv")
+
+    assert response.status_code == 400
+
+
+def test_blank_csv_rejected(client):
+    response = upload_csv(client, b"\n\n", "blank.csv")
+
+    assert response.status_code == 400
+
+
+def test_corrupted_excel_rejected(client):
+    response = client.post(
+        "/datasets/upload",
+        files={
+            "file": (
+                "corrupted.xlsx",
+                b"this is not a valid Excel workbook",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            )
+        },
+    )
+
+    assert response.status_code == 400
+
+
+def test_failed_upload_write_removes_partial_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(dataset_service, "UPLOAD_DIR", tmp_path)
+
+    original_write_bytes = dataset_service.Path.write_bytes
+
+    def write_partial_then_fail(path, content):
+        original_write_bytes(path, content)
+        raise OSError("Simulated disk write failure")
+
+    monkeypatch.setattr(
+        dataset_service.Path,
+        "write_bytes",
+        write_partial_then_fail,
+    )
+
+    content = b"name,age\nAsha,21\n"
+
+    with pytest.raises(OSError, match="Simulated disk write failure"):
+        dataset_service.save_dataset("students.csv", content)
+
+    assert list(tmp_path.iterdir()) == []
