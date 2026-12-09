@@ -13,12 +13,44 @@ from backend.app.services.dataset_service import (
 )
 
 
+def _count_iqr_outliers(series: pd.Series) -> int:
+    if (
+        not pd.api.types.is_numeric_dtype(series)
+        or pd.api.types.is_bool_dtype(series)
+    ):
+        return 0
+
+    values = (
+        pd.to_numeric(series, errors="coerce")
+        .dropna()
+        .astype("float64")
+    )
+    if values.empty:
+        return 0
+
+    q1 = values.quantile(0.25)
+    q3 = values.quantile(0.75)
+    iqr = q3 - q1
+
+    if pd.isna(iqr) or iqr <= 0:
+        return 0
+
+    lower_bound = q1 - 1.5 * iqr
+    upper_bound = q3 + 1.5 * iqr
+    return int(((values < lower_bound) | (values > upper_bound)).sum())
+
 def _metrics(dataframe: pd.DataFrame) -> dict:
     return {
         "rows": int(len(dataframe)),
         "columns": int(len(dataframe.columns)),
         "missing_values": int(dataframe.isna().sum().sum()),
         "duplicate_rows": int(dataframe.duplicated().sum()),
+        "outlier_values": int(
+            sum(
+                _count_iqr_outliers(dataframe[column])
+                for column in dataframe.columns
+            )
+        ),
     }
 
 
@@ -64,6 +96,8 @@ def _apply_operations(
 
     conversions = operations.get("type_conversions", [])
     missing_operations = operations.get("missing_values", [])
+    outlier_operations = operations.get("outlier_operations", [])
+    drop_columns = operations.get("drop_columns", [])
 
     for operation in conversions:
         column = operation["column"]
@@ -147,8 +181,63 @@ def _apply_operations(
                 )
             result[column] = result[column].fillna(operation["value"])
 
+    for operation in outlier_operations:
+        column = operation["column"]
+        strategy = operation["strategy"]
+
+        if column not in result.columns:
+            raise ValueError(f"Column '{column}' does not exist.")
+        if (
+            not pd.api.types.is_numeric_dtype(result[column])
+            or pd.api.types.is_bool_dtype(result[column])
+        ):
+            raise ValueError(
+                f"Outlier handling requires a numeric non-boolean column '{column}'."
+            )
+
+        values = pd.to_numeric(result[column], errors="coerce")
+        valid_values = values.dropna()
+        if valid_values.empty:
+            continue
+
+        q1 = valid_values.quantile(0.25)
+        q3 = valid_values.quantile(0.75)
+        iqr = q3 - q1
+        if pd.isna(iqr) or iqr <= 0:
+            continue
+
+        lower_bound = q1 - 1.5 * iqr
+        upper_bound = q3 + 1.5 * iqr
+        outlier_mask = values.notna() & (
+            (values < lower_bound) | (values > upper_bound)
+        )
+
+        if strategy == "cap":
+            result[column] = values.clip(lower_bound, upper_bound)
+        elif strategy == "remove_rows":
+            result = result.loc[~outlier_mask].copy()
+
     if operations.get("drop_duplicates", False):
         result = result.drop_duplicates(keep="first").copy()
+
+    if drop_columns:
+        if len(drop_columns) != len(set(drop_columns)):
+            raise ValueError(
+                "A column cannot be selected for removal more than once."
+            )
+
+        unknown_columns = [
+            column for column in drop_columns if column not in result.columns
+        ]
+        if unknown_columns:
+            raise ValueError(
+                f"Column '{unknown_columns[0]}' does not exist."
+            )
+        if len(drop_columns) >= len(result.columns):
+            raise ValueError(
+                "At least one column must remain in the cleaned dataset."
+            )
+        result = result.drop(columns=drop_columns)
 
     if result.empty:
         raise ValueError(
@@ -160,6 +249,66 @@ def _apply_operations(
         raise ValueError("The cleaned dataset has no columns.")
 
     return result.reset_index(drop=True)
+
+
+def get_cleaning_suggestions(dataset_id: str) -> dict:
+    dataframe = load_dataset(dataset_id)
+    suggestions = []
+
+    for column in dataframe.columns:
+        series = dataframe[column]
+        missing_count = int(series.isna().sum())
+        numeric = (
+            pd.api.types.is_numeric_dtype(series)
+            and not pd.api.types.is_bool_dtype(series)
+        )
+        outlier_count = _count_iqr_outliers(series) if numeric else 0
+
+        if missing_count == 0:
+            missing_strategy = "none"
+            reason = "No missing values were found."
+        elif not series.notna().any():
+            missing_strategy = "drop_column"
+            reason = (
+                "Every value is missing; filling this column "
+                "would require guessing."
+            )
+        elif numeric:
+            skew = series.dropna().skew()
+            if pd.notna(skew) and abs(float(skew)) > 1:
+                missing_strategy = "median"
+                reason = (
+                    "The numeric values are strongly skewed, "
+                    "so the median is less sensitive to extreme values."
+                )
+            else:
+                missing_strategy = "mean"
+                reason = (
+                    "The numeric values are not strongly skewed, "
+                    "so the mean is a reasonable starting point."
+                )
+        else:
+            missing_strategy = "mode"
+            reason = (
+                "The most frequent existing category is a practical "
+                "default for missing categorical values."
+            )
+
+        suggestions.append({
+            "column": str(column),
+            "dtype": str(series.dtype),
+            "missing_values": missing_count,
+            "suggested_missing_strategy": missing_strategy,
+            "reason": reason,
+            "outlier_count": outlier_count,
+            "suggested_outlier_strategy": "cap" if outlier_count else "none",
+        })
+
+    return {
+        "dataset_id": dataset_id,
+        "total_missing_values": int(dataframe.isna().sum().sum()),
+        "suggestions": suggestions,
+    }
 
 
 def _build_result(

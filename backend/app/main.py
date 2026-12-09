@@ -15,6 +15,7 @@ from backend.app.services.dataset_service import (
 )
 from backend.app.services.cleaning_service import (
     clean_dataset,
+    get_cleaning_suggestions,
     get_download_path,
     preview_cleaning,
 )
@@ -41,10 +42,17 @@ class TypeConversionOperation(BaseModel):
     dtype: Literal["string", "integer", "float", "datetime", "boolean"]
 
 
+class OutlierOperation(BaseModel):
+    column: str
+    strategy: Literal["cap", "remove_rows"]
+
+
 class CleaningRequest(BaseModel):
     missing_values: list[MissingValueOperation] = Field(default_factory=list)
     drop_duplicates: bool = False
     type_conversions: list[TypeConversionOperation] = Field(default_factory=list)
+    outlier_operations: list[OutlierOperation] = Field(default_factory=list)
+    drop_columns: list[str] = Field(default_factory=list)
 
 
 app = FastAPI(
@@ -117,6 +125,16 @@ def summarize_dataset(dataset_id: str):
 def analyze_dataset(dataset_id: str):
     try:
         return get_eda_report(dataset_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/datasets/{dataset_id}/clean/suggestions")
+def cleaning_suggestions(dataset_id: str):
+    try:
+        return get_cleaning_suggestions(dataset_id)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

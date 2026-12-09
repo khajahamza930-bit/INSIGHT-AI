@@ -70,6 +70,10 @@ function App() {
   const [predictionResult, setPredictionResult] = useState(null)
   const [cleaningMissing, setCleaningMissing] = useState({})
   const [cleaningTypes, setCleaningTypes] = useState({})
+  const [cleaningOutliers, setCleaningOutliers] = useState({})
+  const [cleaningDropColumns, setCleaningDropColumns] = useState([])
+  const [cleaningSuggestions, setCleaningSuggestions] = useState(null)
+  const [cleaningSuggestionsLoading, setCleaningSuggestionsLoading] = useState(false)
   const [cleaningDropDuplicates, setCleaningDropDuplicates] = useState(false)
   const [cleaningPreview, setCleaningPreview] = useState(null)
   const [cleaningResult, setCleaningResult] = useState(null)
@@ -164,6 +168,39 @@ function App() {
     setSummary(summaryData)
     setPreview(previewData)
     setPreviewPage(0)
+
+    setCleaningSuggestions(null)
+    setCleaningSuggestionsLoading(true)
+    setCleaningMissing({})
+    setCleaningTypes({})
+    setCleaningOutliers({})
+    setCleaningDropColumns([])
+    setCleaningDropDuplicates(false)
+    setCleaningPreview(null)
+    setCleaningError('')
+
+    try {
+      const suggestionsResponse = await fetch(
+        `${API_BASE}/datasets/${datasetInfo.dataset_id}/clean/suggestions`,
+      )
+      const suggestionsData = await suggestionsResponse.json().catch(() => ({}))
+
+      if (requestId !== datasetLoadRequestRef.current) return
+
+      if (suggestionsResponse.ok) {
+        setCleaningSuggestions(suggestionsData)
+      }
+    } catch {
+      if (requestId === datasetLoadRequestRef.current) {
+        setCleaningSuggestions(null)
+      }
+    } finally {
+      if (requestId === datasetLoadRequestRef.current) {
+        setCleaningSuggestionsLoading(false)
+      }
+    }
+
+    if (requestId !== datasetLoadRequestRef.current) return
 
     const firstNumericColumn = summaryData.numeric_columns?.[0] || ''
     setDistributionColumn(firstNumericColumn)
@@ -319,9 +356,15 @@ function App() {
       .filter(([, dtype]) => dtype && dtype !== 'none')
       .map(([column, dtype]) => ({ column, dtype }))
 
+    const outlier_operations = Object.entries(cleaningOutliers)
+      .filter(([, strategy]) => strategy && strategy !== 'none')
+      .map(([column, strategy]) => ({ column, strategy }))
+
     return {
       missing_values,
       type_conversions,
+      outlier_operations,
+      drop_columns: cleaningDropColumns,
       drop_duplicates: cleaningDropDuplicates,
     }
   }
@@ -347,6 +390,67 @@ function App() {
     setCleaningError('')
   }
 
+  function updateCleaningOutlier(column, value) {
+    setCleaningOutliers((current) => ({
+      ...current,
+      [column]: value,
+    }))
+    setCleaningPreview(null)
+    setCleaningError('')
+  }
+
+  function updateCleaningDropColumn(column, checked) {
+    setCleaningDropColumns((current) =>
+      checked
+        ? [...new Set([...current, column])]
+        : current.filter((item) => item !== column),
+    )
+    setCleaningPreview(null)
+    setCleaningError('')
+  }
+
+  function applyCleaningSuggestions() {
+    if (!cleaningSuggestions?.suggestions?.length) return
+
+    const suggestedMissing = {}
+    const suggestedOutliers = {}
+    const suggestedDropColumns = []
+
+    cleaningSuggestions.suggestions.forEach((item) => {
+      if (item.suggested_missing_strategy === 'drop_column') {
+        suggestedDropColumns.push(item.column)
+      } else if (
+        item.suggested_missing_strategy &&
+        item.suggested_missing_strategy !== 'none'
+      ) {
+        suggestedMissing[item.column] = {
+          strategy: item.suggested_missing_strategy,
+        }
+      }
+
+      if (
+        item.suggested_outlier_strategy &&
+        item.suggested_outlier_strategy !== 'none'
+      ) {
+        suggestedOutliers[item.column] = item.suggested_outlier_strategy
+      }
+    })
+
+    setCleaningMissing((current) => ({
+      ...current,
+      ...suggestedMissing,
+    }))
+    setCleaningOutliers((current) => ({
+      ...current,
+      ...suggestedOutliers,
+    }))
+    setCleaningDropColumns((current) =>
+      [...new Set([...current, ...suggestedDropColumns])],
+    )
+    setCleaningPreview(null)
+    setCleaningError('')
+  }
+
   async function handleCleaningPreview() {
     if (!dataset) return
 
@@ -355,7 +459,9 @@ function App() {
     if (
       !operations.drop_duplicates &&
       operations.missing_values.length === 0 &&
-      operations.type_conversions.length === 0
+      operations.type_conversions.length === 0 &&
+      operations.outlier_operations.length === 0 &&
+      operations.drop_columns.length === 0
     ) {
       setCleaningError('Choose at least one cleaning operation first.')
       setCleaningPreview(null)
@@ -512,7 +618,7 @@ function App() {
         throw new Error(result.detail || 'Prediction failed.')
       }
 
-      setPredictionResult(result)
+      setPredictionResult({ ...result, input: row, target_column: modelResult.target_column })
     } catch (predictError) {
       setPredictionError(
         predictError.message || 'Could not generate a prediction.',
@@ -834,12 +940,54 @@ function App() {
                   </span>
                 </div>
 
+                <div className="cleaning-suggestion-panel">
+                  <div className="cleaning-suggestion-copy">
+                    <strong><Sparkles size={15} /> Intelligent cleaning suggestions</strong>
+                    <span>
+                      Recommendations are based on missing values, column types,
+                      and detected numeric outliers.
+                    </span>
+                    {cleaningSuggestions && (
+                      <small>
+                        {cleaningSuggestions.total_missing_values ?? 0} missing
+                        values detected across {cleaningSuggestions.suggestions?.length ?? 0} columns.
+                      </small>
+                    )}
+                  </div>
+                  <button
+                    className="secondary-button"
+                    onClick={applyCleaningSuggestions}
+                    disabled={
+                      cleaningLoading ||
+                      cleaningSuggestionsLoading ||
+                      !cleaningSuggestions?.suggestions?.length
+                    }
+                  >
+                    {cleaningSuggestionsLoading
+                      ? <LoaderCircle className="spin" size={15} />
+                      : <Sparkles size={15} />}
+                    {cleaningSuggestionsLoading
+                      ? 'Analysing...'
+                      : 'Apply suggestions'}
+                  </button>
+                </div>
+
                 <div className="cleaning-columns">
                   {summary.column_names.map((column) => (
                     <div className="cleaning-column-row" key={column}>
                       <div className="cleaning-column-name">
                         <strong>{column}</strong>
                         <span>{summary.numeric_columns.includes(column) ? 'Numeric column' : 'Other column'}</span>
+                        {cleaningSuggestions?.suggestions
+                          ?.filter((item) => item.column === column)
+                          .map((item) => (
+                            <small className="cleaning-suggestion-note" key={item.column}>
+                              {item.reason}
+                              {item.outlier_count > 0
+                                ? ` ${item.outlier_count} outliers detected.`
+                                : ''}
+                            </small>
+                          ))}
                       </div>
 
                       <label className="cleaning-field">
@@ -874,6 +1022,36 @@ function App() {
                           <option value="datetime">Date / time</option>
                           <option value="boolean">Boolean (true / false)</option>
                         </select>
+                      </label>
+
+                      <label className="cleaning-field">
+                        <span>Outlier handling</span>
+                        <select
+                          value={cleaningOutliers[column] || 'none'}
+                          onChange={(event) =>
+                            updateCleaningOutlier(column, event.target.value)
+                          }
+                          disabled={
+                            cleaningLoading ||
+                            !summary.numeric_columns.includes(column)
+                          }
+                        >
+                          <option value="none">Keep outliers</option>
+                          <option value="cap">Cap extreme values (IQR)</option>
+                          <option value="remove_rows">Remove affected rows</option>
+                        </select>
+                      </label>
+
+                      <label className="cleaning-remove-column-option">
+                        <input
+                          type="checkbox"
+                          checked={cleaningDropColumns.includes(column)}
+                          onChange={(event) =>
+                            updateCleaningDropColumn(column, event.target.checked)
+                          }
+                          disabled={cleaningLoading}
+                        />
+                        <span>Remove column</span>
                       </label>
 
                       {cleaningMissing[column]?.strategy === 'constant' && (
@@ -965,6 +1143,10 @@ function App() {
                         <span>Duplicate rows</span>
                         <strong>{cleaningPreview.before?.duplicate_rows ?? 0} → {cleaningPreview.after?.duplicate_rows ?? 0}</strong>
                       </div>
+                      <div>
+                        <span>Outlier values</span>
+                        <strong>{cleaningPreview.before?.outlier_values ?? 0} → {cleaningPreview.after?.outlier_values ?? 0}</strong>
+                      </div>
                     </div>
 
                     {cleaningPreview.preview?.rows?.length > 0 && (
@@ -1027,7 +1209,8 @@ function App() {
 
                 <div className="ml-training-controls">
                   <label className="ml-field">
-                    <span>Target column</span>
+                    <span>What should the model predict?</span>
+                    <small className="ml-field-help">Choose the column you want INSIGHT-AI to estimate.</small>
                     <select
                       value={targetColumn}
                       onChange={(event) => {
@@ -1044,7 +1227,8 @@ function App() {
                   </label>
 
                   <label className="ml-field">
-                    <span>Machine learning task</span>
+                    <span>How should it make predictions?</span>
+                    <small className="ml-field-help">Automatic detection is recommended if you are unsure.</small>
                     <select
                       value={trainingTask}
                       onChange={(event) => {
@@ -1068,7 +1252,7 @@ function App() {
                     {training
                       ? <LoaderCircle className="spin" size={17} />
                       : <Play size={17} />}
-                    {training ? 'Training model...' : 'Train model'}
+                    {training ? 'Training model...' : 'Start training'}
                   </button>
                 </div>
 
@@ -1094,14 +1278,62 @@ function App() {
                       </span>
                     </div>
 
-                    <div className="ml-metrics-grid">
-                      {Object.entries(modelResult.metrics || {}).map(([metric, value]) => (
-                        <div className="ml-metric" key={metric}>
-                          <span>{metric.replaceAll('_', ' ')}</span>
-                          <strong>{Number(value).toFixed(4)}</strong>
-                        </div>
-                      ))}
+                    <div className="ml-simple-summary">
+                      <div className="ml-simple-summary-copy">
+                        <span className="ml-summary-eyebrow">MODEL PERFORMANCE</span>
+                        {modelResult.task === 'regression' ? (
+                          <>
+                            <strong>
+                              {Number(modelResult.metrics?.r2) < 0
+                                ? 'Needs improvement'
+                                : 'Performance measured'}
+                            </strong>
+                            <p>
+                              {Number(modelResult.metrics?.r2) < 0
+                                ? 'On this test split, the model performed worse than simply predicting the average target value.'
+                                : 'The model has been evaluated on unseen test rows. Check the detailed metrics to understand its prediction errors.'}
+                            </p>
+                          </>
+                        ) : (
+                          <>
+                            <strong>Classification results are ready</strong>
+                            <p>
+                              The model was evaluated using accuracy and weighted F1 on unseen test rows.
+                            </p>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="ml-summary-score">
+                        <span>{modelResult.task === 'classification' ? 'Accuracy' : 'R² score'}</span>
+                        <strong>
+                          {modelResult.task === 'classification'
+                            ? `${(Number(modelResult.metrics?.accuracy || 0) * 100).toFixed(1)}%`
+                            : Number(modelResult.metrics?.r2).toFixed(3)}
+                        </strong>
+                      </div>
                     </div>
+
+                    {modelResult.testing_rows < 10 && (
+                      <div className="ml-small-test-warning" role="note">
+                        <AlertCircle size={17} />
+                        <span>
+                          <strong>Limited test data:</strong> Only {modelResult.testing_rows} rows were used to evaluate this model. Treat these results as an initial experiment, not a reliable measure of real-world performance.
+                        </span>
+                      </div>
+                    )}
+
+                    <details className="ml-advanced-metrics">
+                      <summary>View technical metrics</summary>
+                      <div className="ml-metrics-grid">
+                        {Object.entries(modelResult.metrics || {}).map(([metric, value]) => (
+                          <div className="ml-metric" key={metric}>
+                            <span>{metric.replaceAll('_', ' ')}</span>
+                            <strong>{Number(value).toFixed(4)}</strong>
+                          </div>
+                        ))}
+                      </div>
+                    </details>
 
                     <div className="ml-row-summary">
                       <span>Training rows <strong>{modelResult.training_rows.toLocaleString()}</strong></span>
@@ -1124,16 +1356,53 @@ function App() {
                       <div className="ml-prediction-heading">
                         <div>
                           <h4>Make a prediction</h4>
-                          <p>Enter values for the model's feature columns.</p>
+                          <p>Enter the details below for one new record. INSIGHT-AI will estimate {modelResult.target_column}.</p>
                         </div>
                         <Send size={18} />
                       </div>
 
                       {modelResult.feature_columns.length > 0 ? (
+                        <>
+                        <div className="ml-prediction-progress">
+                          <div className="ml-prediction-progress-copy">
+                            <span>Input completion</span>
+                            <strong>
+                              {modelResult.feature_columns.filter(
+                                (column) => String(predictionValues[column] ?? '').trim() !== '',
+                              ).length}
+                              {' / '}
+                              {modelResult.feature_columns.length} fields filled
+                            </strong>
+                          </div>
+                          <div
+                            className="ml-prediction-progress-track"
+                            role="progressbar"
+                            aria-label="Prediction input completion"
+                            aria-valuemin={0}
+                            aria-valuemax={modelResult.feature_columns.length}
+                            aria-valuenow={modelResult.feature_columns.filter(
+                              (column) => String(predictionValues[column] ?? '').trim() !== '',
+                            ).length}
+                          >
+                            <div
+                              className="ml-prediction-progress-fill"
+                              style={{
+                                width: `${(modelResult.feature_columns.filter(
+                                  (column) => String(predictionValues[column] ?? '').trim() !== '',
+                                ).length / modelResult.feature_columns.length) * 100}%`,
+                              }}
+                            />
+                          </div>
+                          <small>Fields left blank will be sent as missing values.</small>
+                        </div>
                         <div className="ml-prediction-fields">
                           {modelResult.feature_columns.map((column) => (
                             <label className="ml-field" key={column}>
                               <span>{column}</span>
+                              <small className="ml-field-help">
+                                {summary.numeric_columns.includes(column) ? 'Number' : 'Text'}
+                                {' · Optional'}
+                              </small>
                               <input
                                 type={summary.numeric_columns.includes(column) ? 'number' : 'text'}
                                 step={summary.numeric_columns.includes(column) ? 'any' : undefined}
@@ -1151,6 +1420,7 @@ function App() {
                             </label>
                           ))}
                         </div>
+                      </>
                       ) : (
                         <p className="ml-empty">This model has no available feature fields.</p>
                       )}
@@ -1175,9 +1445,41 @@ function App() {
 
                       {predictionResult && (
                         <div className="ml-prediction-result" role="status">
-                          <span><CheckCircle2 size={16} /> Prediction result</span>
-                          <strong>{String(predictionResult.predictions?.[0] ?? 'No result')}</strong>
-                          <small>{predictionResult.count} prediction generated</small>
+                          <div className="ml-prediction-result-heading">
+                            <span><CheckCircle2 size={16} /> Prediction generated</span>
+                            <small>
+                              {predictionResult.task === 'classification' ? 'Classification' : 'Regression'}
+                              {' · Target: '}
+                              {predictionResult.target_column || modelResult.target_column}
+                            </small>
+                          </div>
+
+                          <strong>
+                            {typeof predictionResult.predictions?.[0] === 'number'
+                              ? predictionResult.predictions[0].toLocaleString(undefined, { maximumFractionDigits: 4 })
+                              : String(predictionResult.predictions?.[0] ?? 'No result')}
+                          </strong>
+
+                          <small>
+                            {predictionResult.count ?? predictionResult.predictions?.length ?? 0}{' '}
+                            {(predictionResult.count ?? predictionResult.predictions?.length ?? 0) === 1
+                              ? 'prediction generated'
+                              : 'predictions generated'}
+                          </small>
+
+                          {Object.keys(predictionResult.input || {}).length > 0 && (
+                            <div className="ml-prediction-inputs">
+                              <span>Input values used</span>
+                              <dl>
+                                {Object.entries(predictionResult.input).map(([column, value]) => (
+                                  <div className="ml-prediction-input" key={column}>
+                                    <dt>{column}</dt>
+                                    <dd>{value === null || value === '' ? 'Not provided' : String(value)}</dd>
+                                  </div>
+                                ))}
+                              </dl>
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>

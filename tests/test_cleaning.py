@@ -167,3 +167,123 @@ def test_cleaning_rejects_invalid_type_conversion(client):
 
     assert response.status_code == 400
     assert "could not convert" in response.json()["detail"].lower()
+
+
+
+def test_cleaning_caps_numeric_outliers(client):
+    uploaded = upload_dataset(
+        client,
+        b"score,group\n10,A\n11,A\n12,B\n13,B\n14,A\n1000,B\n",
+    )
+
+    response = client.post(
+        f"/datasets/{uploaded['dataset_id']}/clean/preview",
+        json={"outlier_operations": [{"column": "score", "strategy": "cap"}]},
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["before"]["outlier_values"] == 1
+    assert result["after"]["outlier_values"] == 0
+    assert result["preview"]["rows"][-1]["score"] < 1000
+
+
+def test_cleaning_can_remove_outlier_rows(client):
+    uploaded = upload_dataset(
+        client,
+        b"score,group\n10,A\n11,A\n12,B\n13,B\n14,A\n1000,B\n",
+    )
+
+    response = client.post(
+        f"/datasets/{uploaded['dataset_id']}/clean/preview",
+        json={
+            "outlier_operations": [
+                {"column": "score", "strategy": "remove_rows"}
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["before"]["rows"] == 6
+    assert result["after"]["rows"] == 5
+
+
+def test_cleaning_can_drop_selected_columns(client):
+    uploaded = upload_dataset(client)
+
+    response = client.post(
+        f"/datasets/{uploaded['dataset_id']}/clean/preview",
+        json={"drop_columns": ["active"]},
+    )
+
+    assert response.status_code == 200
+    assert "active" not in response.json()["preview"]["columns"]
+    assert response.json()["after"]["columns"] == 2
+
+
+def test_cleaning_rejects_removing_all_columns(client):
+    uploaded = upload_dataset(client)
+
+    response = client.post(
+        f"/datasets/{uploaded['dataset_id']}/clean/preview",
+        json={"drop_columns": ["age", "city", "active"]},
+    )
+
+    assert response.status_code == 400
+    assert "at least one column" in response.json()["detail"].lower()
+
+
+def test_cleaning_rejects_outlier_handling_for_categorical_column(client):
+    uploaded = upload_dataset(client)
+
+    response = client.post(
+        f"/datasets/{uploaded['dataset_id']}/clean/preview",
+        json={
+            "outlier_operations": [
+                {"column": "city", "strategy": "cap"}
+            ]
+        },
+    )
+
+    assert response.status_code == 400
+    assert "numeric" in response.json()["detail"].lower()
+
+
+def test_cleaning_suggestions_recommend_column_strategies(client):
+    uploaded = upload_dataset(
+        client,
+        b"age,city,empty\n10,A,\n20,A,\n30,,\n40,B,\n",
+    )
+
+    response = client.get(
+        f"/datasets/{uploaded['dataset_id']}/clean/suggestions"
+    )
+
+    assert response.status_code == 200
+    suggestions = {
+        item["column"]: item
+        for item in response.json()["suggestions"]
+    }
+    assert suggestions["age"]["suggested_missing_strategy"] == "none"
+    assert suggestions["city"]["suggested_missing_strategy"] == "mode"
+    assert suggestions["empty"]["suggested_missing_strategy"] == "drop_column"
+
+
+def test_outlier_row_removal_cannot_remove_every_row(client):
+    uploaded = upload_dataset(
+        client,
+        b"score\n1\n1\n1\n1\n1\n1\n",
+    )
+
+    response = client.post(
+        f"/datasets/{uploaded['dataset_id']}/clean/preview",
+        json={
+            "outlier_operations": [
+                {"column": "score", "strategy": "remove_rows"}
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["after"]["rows"] == 6
