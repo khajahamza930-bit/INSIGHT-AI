@@ -20,6 +20,10 @@ data/uploads/
 data/models/
 models/*.joblib
 models/*.pkl
+data/legacy_archive/
+data/*.db
+data/*.db-shm
+data/*.db-wal
 
 # Editors and operating system
 .vscode/
