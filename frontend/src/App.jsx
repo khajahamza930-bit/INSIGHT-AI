@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   BrainCircuit,
@@ -13,6 +13,7 @@ import {
   FileSpreadsheet,
   LayoutDashboard,
   LoaderCircle,
+  LogOut,
   Menu,
   RefreshCw,
   Search,
@@ -27,6 +28,8 @@ import MLMetricGuide from './MLMetricGuide.jsx'
 import MLPredictionPanel from './MLPredictionPanel.jsx'
 import MLTrainingRecommendation from './MLTrainingRecommendation.jsx'
 import DataCleaningStudio from './DataCleaningStudio.jsx'
+
+import AuthScreen from './AuthScreen.jsx'
 import './App.css'
 
 const API_BASE = import.meta.env.VITE_API_URL || ''
@@ -35,6 +38,10 @@ const DistributionChart = lazy(() => import('./DistributionChart.jsx'))
 
 function App() {
   const PREVIEW_PAGE_SIZE = 20
+  const [authStatus, setAuthStatus] = useState('checking')
+  const [user, setUser] = useState(null)
+  const [authNotice, setAuthNotice] = useState('')
+  const [authBusy, setAuthBusy] = useState(false)
   const fileInputRef = useRef(null)
   const datasetLoadRequestRef = useRef(0)
   const distributionRequestRef = useRef(0)
@@ -76,6 +83,40 @@ function App() {
   const [cleaningResult, setCleaningResult] = useState(null)
   const [cleaningLoading, setCleaningLoading] = useState(false)
   const [cleaningError, setCleaningError] = useState('')
+
+  useEffect(() => {
+    let active = true
+
+    async function checkSession() {
+      try {
+        const response = await fetch(API_BASE + '/auth/me', {
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        })
+        const result = await response.json().catch(() => ({}))
+
+        if (!active) return
+
+        if (response.ok && result.user) {
+          setUser(result.user)
+        } else if (response.status !== 401) {
+          setAuthNotice(result.detail || 'Could not verify your session. Please sign in.')
+        }
+      } catch {
+        if (active) {
+          setAuthNotice('Unable to connect to INSIGHT-AI. Please check that the backend is running.')
+        }
+      } finally {
+        if (active) setAuthStatus('ready')
+      }
+    }
+
+    checkSession()
+
+    return () => {
+      active = false
+    }
+  }, [])
   const chartData = useMemo(
     () => distribution?.bins?.map((item) => ({
       name: item.label,
@@ -96,6 +137,51 @@ function App() {
       ),
     )
   }, [preview, search])
+
+  const accountInitial = (user?.email?.[0] || 'U').toUpperCase()
+
+  async function handleLogout() {
+    setAuthBusy(true)
+    setAuthNotice('')
+
+    try {
+      const csrfEntry = document.cookie
+        .split(';')
+        .map((item) => item.trim())
+        .find((item) => item.startsWith('insight_csrf='))
+
+      const csrfToken = csrfEntry
+        ? decodeURIComponent(csrfEntry.slice('insight_csrf='.length))
+        : ''
+
+      if (!csrfToken) {
+        throw new Error('The security token is missing. Refresh the page and try again.')
+      }
+
+      const response = await fetch(API_BASE + '/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          Accept: 'application/json',
+          'X-CSRF-Token': csrfToken,
+        },
+      })
+
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}))
+        throw new Error(result.detail || 'Sign out failed. Please try again.')
+      }
+
+      setUser(null)
+      setAuthNotice('')
+      setError('')
+      setAuthStatus('ready')
+    } catch (logoutError) {
+      setAuthNotice(logoutError.message || 'Unable to sign out. Please try again.')
+    } finally {
+      setAuthBusy(false)
+    }
+  }
 
   async function fetchDistribution(datasetId, column, bins = 10) {
     const requestId = ++distributionRequestRef.current
@@ -666,6 +752,28 @@ function App() {
     { label: 'Analytics', icon: BarChart3 },
   ]
 
+  if (authStatus === 'checking') {
+    return (
+      <main className="auth-screen" role="status" aria-live="polite">
+        <LoaderCircle size={26} className="auth-loading-icon" />
+        <span>Checking your session...</span>
+      </main>
+    )
+  }
+
+  if (!user) {
+    return (
+      <AuthScreen
+        onAuthenticated={(authenticatedUser) => {
+          setUser(authenticatedUser)
+          setAuthNotice('')
+          setAuthStatus('ready')
+        }}
+        notice={authNotice}
+      />
+    )
+  }
+
   return (
     <div className="app-shell">
       <aside className={`sidebar ${mobileMenu ? 'sidebar-open' : ''}`}>
@@ -688,10 +796,10 @@ function App() {
 
         <div className="workspace-label">WORKSPACE</div>
         <div className="workspace-switch">
-          <div className="workspace-avatar">H</div>
+          <div className="workspace-avatar">{accountInitial}</div>
           <div className="workspace-info">
             <strong>My workspace</strong>
-            <span>Personal account</span>
+            <span>{user.email}</span>
           </div>
           <ChevronDown size={15} />
         </div>
@@ -736,13 +844,19 @@ function App() {
             <span className="coming-soon">COMING SOON</span>
           </div>
           <div className="profile">
-            <div className="profile-avatar">H</div>
+            <div className="profile-avatar">{accountInitial}</div>
             <div className="profile-info">
-              <strong>My account</strong>
-              <span>Free workspace</span>
+              <strong>{user.email}</strong>
+              <span>Signed in</span>
             </div>
-            <button className="icon-button" aria-label="Account options">
-              <Settings size={17} />
+            <button
+              className="icon-button"
+              onClick={handleLogout}
+              disabled={authBusy}
+              aria-label="Sign out"
+              title="Sign out"
+            >
+              {authBusy ? <LoaderCircle size={17} /> : <LogOut size={17} />}
             </button>
           </div>
         </div>
@@ -776,7 +890,7 @@ function App() {
               All systems operational
             </div>
             <div className="topbar-divider" />
-            <div className="topbar-avatar">H</div>
+            <div className="topbar-avatar">{accountInitial}</div>
           </div>
         </header>
 
