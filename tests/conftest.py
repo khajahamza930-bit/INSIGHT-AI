@@ -37,3 +37,22 @@ def authenticated_client(client):
 
     client.headers.update({"X-CSRF-Token": csrf_token})
     return client
+
+@pytest.fixture
+def other_authenticated_client(client):
+    with TestClient(app) as second_client:
+        response = second_client.post(
+            "/auth/register",
+            json={
+                "email": "other.api.test@example.com",
+                "password": "Another-Strong-Password-2026",
+            },
+        )
+
+        assert response.status_code == 201, response.text
+
+        csrf_token = second_client.cookies.get("insight_csrf")
+        assert csrf_token, "Second account did not receive a CSRF cookie."
+
+        second_client.headers.update({"X-CSRF-Token": csrf_token})
+        yield second_client

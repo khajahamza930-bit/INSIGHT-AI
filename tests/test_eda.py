@@ -29,6 +29,29 @@ def test_eda_report_returns_overview_and_column_statistics(authenticated_client)
     assert columns["name"]["categorical"]["top_values"][0]["value"] == "Asha"
 
 
+def test_eda_treats_boolean_columns_as_categorical(authenticated_client):
+    upload = upload_eda_csv(
+        authenticated_client,
+        b"age,city,active\n20,Delhi,true\n23,Delhi,false\n30,Unknown,true\n",
+    )
+    assert upload.status_code == 200
+
+    dataset_id = upload.json()["dataset_id"]
+    response = authenticated_client.get(f"/datasets/{dataset_id}/eda")
+
+    assert response.status_code == 200
+    report = response.json()
+    columns = {item["name"]: item for item in report["columns"]}
+
+    assert "numeric" in columns["age"]
+    assert "categorical" in columns["city"]
+    assert columns["active"]["dtype"] == "bool"
+    assert "numeric" not in columns["active"]
+    assert set(
+        item["value"]
+        for item in columns["active"]["categorical"]["top_values"]
+    ) == {"True", "False"}
+
 def test_eda_detects_outliers_and_strong_correlations(authenticated_client):
     upload = upload_eda_csv(
         authenticated_client,

@@ -24,6 +24,7 @@ from backend.app.services.dataset_service import (
     get_column_distribution,
     get_eda_report,
     get_preview,
+    list_datasets,
     get_summary,
     save_dataset,
 )
@@ -47,7 +48,7 @@ class TrainingRequest(BaseModel):
 
 
 class PredictionRequest(BaseModel):
-    rows: list[dict]
+    rows: list[dict] = Field(min_length=1, max_length=1000)
 
 
 class MissingValueOperation(BaseModel):
@@ -269,6 +270,11 @@ def health_check():
         "application": "INSIGHT AI",
         "version": "0.1.0",
     }
+
+
+@app.get("/datasets")
+def get_datasets(user: dict = Depends(get_current_user)):
+    return {"datasets": list_datasets(owner_id=user["id"])}
 
 
 @app.post("/datasets/upload")
