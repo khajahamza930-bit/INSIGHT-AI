@@ -1,9 +1,23 @@
-﻿from pathlib import Path
+﻿import hmac
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+
+from backend.app.database import initialize_database
+from backend.app.services.auth_service import (
+    DEFAULT_SESSION_DURATION,
+    authenticate_user,
+    create_session,
+    create_user,
+    get_session_user,
+    revoke_session,
+    verify_csrf_token,
+)
 
 from backend.app.services.dataset_service import (
     MAX_UPLOAD_BYTES,
@@ -20,6 +34,11 @@ from backend.app.services.cleaning_service import (
     preview_cleaning,
 )
 from backend.app.services.ml_service import predict_model, train_model
+
+
+class AuthRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=128)
 
 
 class TrainingRequest(BaseModel):
@@ -55,11 +74,192 @@ class CleaningRequest(BaseModel):
     drop_columns: list[str] = Field(default_factory=list)
 
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    initialize_database()
+    yield
+
+
+COOKIE_SECURE = os.environ.get(
+    "INSIGHT_AI_COOKIE_SECURE",
+    "false",
+).strip().lower() in {"1", "true", "yes"}
+
+SESSION_COOKIE_NAME = "insight_session"
+CSRF_COOKIE_NAME = "insight_csrf"
+
+
 app = FastAPI(
     title="INSIGHT AI",
     description="Intelligent Data Analysis and Prediction Platform",
     version="0.1.0",
+    lifespan=lifespan,
 )
+
+
+def _set_auth_cookies(response: Response, session: dict) -> None:
+    max_age = int(DEFAULT_SESSION_DURATION.total_seconds())
+
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=session["token"],
+        max_age=max_age,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite="lax",
+        path="/",
+    )
+
+    response.set_cookie(
+        key=CSRF_COOKIE_NAME,
+        value=session["csrf_token"],
+        max_age=max_age,
+        httponly=False,
+        secure=COOKIE_SECURE,
+        samesite="lax",
+        path="/",
+    )
+
+    response.headers["Cache-Control"] = "no-store"
+
+
+def _clear_auth_cookies(response: Response) -> None:
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        secure=COOKIE_SECURE,
+        httponly=True,
+        samesite="lax",
+    )
+    response.delete_cookie(
+        key=CSRF_COOKIE_NAME,
+        path="/",
+        secure=COOKIE_SECURE,
+        httponly=False,
+        samesite="lax",
+    )
+    response.headers["Cache-Control"] = "no-store"
+
+
+def get_current_user(request: Request) -> dict:
+    session_token = request.cookies.get(SESSION_COOKIE_NAME)
+
+    if not session_token:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required.",
+        )
+
+    user = get_session_user(session_token)
+
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired session.",
+        )
+
+    return user
+
+
+def _require_csrf(request: Request, user: dict) -> None:
+    csrf_cookie = request.cookies.get(CSRF_COOKIE_NAME)
+    csrf_header = request.headers.get("X-CSRF-Token")
+
+    if (
+        not csrf_cookie
+        or not csrf_header
+        or not hmac.compare_digest(csrf_cookie, csrf_header)
+        or not verify_csrf_token(user["session_id"], csrf_header)
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="CSRF validation failed.",
+        )
+
+
+@app.post("/auth/register", status_code=201)
+def register(
+    request: AuthRequest,
+    response: Response,
+):
+    try:
+        user = create_user(
+            email=request.email,
+            password=request.password,
+        )
+    except ValueError as exc:
+        message = str(exc)
+        status_code = (
+            409
+            if "already" in message.lower()
+            or "exist" in message.lower()
+            else 400
+        )
+        raise HTTPException(
+            status_code=status_code,
+            detail=message,
+        ) from exc
+
+    session = create_session(user["id"])
+    _set_auth_cookies(response, session)
+
+    return {"user": user}
+
+
+@app.post("/auth/login")
+def login(
+    request: AuthRequest,
+    response: Response,
+):
+    try:
+        user = authenticate_user(
+            email=request.email,
+            password=request.password,
+        )
+    except ValueError:
+        user = None
+
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid email or password.",
+        )
+
+    session = create_session(user["id"])
+    _set_auth_cookies(response, session)
+
+    return {"user": user}
+
+
+@app.get("/auth/me")
+def current_user(user: dict = Depends(get_current_user)):
+    return {
+        "user": {
+            key: value
+            for key, value in user.items()
+            if key != "session_id"
+        }
+    }
+
+
+@app.post("/auth/logout", status_code=204)
+def logout(
+    request: Request,
+    user: dict = Depends(get_current_user),
+):
+    _require_csrf(request, user)
+
+    session_token = request.cookies.get(SESSION_COOKIE_NAME)
+
+    if not session_token or not revoke_session(session_token):
+        raise HTTPException(
+            status_code=401,
+            detail="Session could not be revoked.",
+        )
+
+    response = Response(status_code=204)
+    _clear_auth_cookies(response)
+    return response
 
 
 @app.get("/health")
