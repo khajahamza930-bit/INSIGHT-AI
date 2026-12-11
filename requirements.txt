@@ -8,5 +8,6 @@ python-multipart
 joblib
 pytest
 httpx
+httpx2
 openpyxl
 argon2-cffi

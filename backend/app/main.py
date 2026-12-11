@@ -36,6 +36,7 @@ from backend.app.services.cleaning_service import (
 )
 from backend.app.services.ml_service import (
     ModelArtifactError,
+    ModelPredictionError,
     predict_model,
     train_model,
 )
@@ -490,6 +491,11 @@ def predict_with_model(
             rows=request.rows,
             owner_id=user["id"],
         )
+    except ModelPredictionError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Prediction could not be generated.",
+        ) from exc
     except ModelArtifactError as exc:
         raise HTTPException(
             status_code=500,

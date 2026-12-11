@@ -32,6 +32,10 @@ class ModelArtifactError(RuntimeError):
     """Raised when a saved model artifact cannot be safely used."""
 
 
+class ModelPredictionError(RuntimeError):
+    """Raised when a saved model fails during prediction."""
+
+
 def _detect_task(target: pd.Series) -> str:
     if (
         not pd.api.types.is_numeric_dtype(target)
@@ -438,8 +442,20 @@ def predict_model(
 
     # Ignore extra input fields and preserve the training feature order.
     features = features.loc[:, feature_columns]
-    predictions = model.predict(features).tolist()
+    try:
+        prediction_values = np.asarray(model.predict(features))
 
+        if (
+            prediction_values.ndim != 1
+            or len(prediction_values) != len(rows)
+        ):
+            raise ValueError("Model returned an invalid prediction shape.")
+
+        predictions = prediction_values.tolist()
+    except Exception as exc:
+        raise ModelPredictionError(
+            "Prediction could not be generated."
+        ) from exc
     return {
         "model_id": normalized_id,
         "task": artifact["task"],

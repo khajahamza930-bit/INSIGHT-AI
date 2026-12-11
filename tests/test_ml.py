@@ -336,3 +336,194 @@ def test_prediction_returns_server_error_for_malformed_artifact(
     assert response.json()["detail"] == (
         "Saved model artifact is unavailable or invalid."
     )
+
+
+def test_prediction_rejects_tampered_artifact_metadata(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    import copy
+    import pandas as pd
+
+    dataframe = pd.DataFrame({
+        "hours": list(range(20)),
+        "passed": [0, 1] * 10,
+    })
+
+    dataset_id = _prepare_prediction_test(
+        authenticated_client, monkeypatch, tmp_path, dataframe
+    )
+
+    training = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "passed", "task": "classification"},
+    )
+    assert training.status_code == 200, training.text
+
+    model_id = training.json()["model_id"]
+    artifact_path = ml_service.MODEL_DIR / f"{model_id}.joblib"
+
+    original_load = ml_service.joblib.load
+    original_artifact = original_load(artifact_path)
+
+    assert isinstance(original_artifact, dict)
+
+    invalid_artifacts = []
+
+    wrong_model_id = copy.deepcopy(original_artifact)
+    wrong_model_id["model_id"] = "00000000-0000-0000-0000-000000000001"
+    invalid_artifacts.append(wrong_model_id)
+
+    wrong_dataset_id = copy.deepcopy(original_artifact)
+    wrong_dataset_id["dataset_id"] = "00000000-0000-0000-0000-000000000002"
+    invalid_artifacts.append(wrong_dataset_id)
+
+    wrong_task = copy.deepcopy(original_artifact)
+    wrong_task["task"] = "regression"
+    invalid_artifacts.append(wrong_task)
+
+    duplicate_features = copy.deepcopy(original_artifact)
+    duplicate_features["feature_columns"] = ["hours", "hours"]
+    invalid_artifacts.append(duplicate_features)
+
+    for invalid_artifact in invalid_artifacts:
+        monkeypatch.setattr(
+            ml_service.joblib,
+            "load",
+            lambda path, artifact=invalid_artifact: artifact,
+        )
+
+        try:
+            response = authenticated_client.post(
+                f"/models/{model_id}/predict",
+                json={"rows": [{"hours": 5}]},
+            )
+        except Exception as exc:
+            raise AssertionError(
+                "Tampered model metadata must return a controlled HTTP response."
+            ) from exc
+
+        assert response.status_code == 500, response.text
+        assert response.json()["detail"] == (
+            "Saved model artifact is unavailable or invalid."
+        )
+
+
+def test_prediction_returns_controlled_error_when_inference_fails(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    import pandas as pd
+
+    dataframe = pd.DataFrame({
+        "hours": list(range(20)),
+        "passed": [0, 1] * 10,
+    })
+
+    dataset_id = _prepare_prediction_test(
+        authenticated_client, monkeypatch, tmp_path, dataframe
+    )
+
+    training = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "passed", "task": "classification"},
+    )
+    assert training.status_code == 200, training.text
+
+    model_id = training.json()["model_id"]
+    artifact_path = ml_service.MODEL_DIR / f"{model_id}.joblib"
+
+    artifact = ml_service.joblib.load(artifact_path)
+
+    class BrokenPredictor:
+        def predict(self, features):
+            raise RuntimeError("Simulated estimator failure")
+
+    artifact["model"] = BrokenPredictor()
+
+    monkeypatch.setattr(
+        ml_service.joblib,
+        "load",
+        lambda path: artifact,
+    )
+
+    try:
+        response = authenticated_client.post(
+            f"/models/{model_id}/predict",
+            json={"rows": [{"hours": 5}]},
+        )
+    except Exception as exc:
+        raise AssertionError(
+            "Inference failures must return a controlled HTTP response."
+        ) from exc
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Prediction could not be generated."
+
+
+def test_prediction_rejects_invalid_prediction_shapes(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    import numpy as np
+    import pandas as pd
+
+    dataframe = pd.DataFrame({
+        "hours": list(range(20)),
+        "passed": [0, 1] * 10,
+    })
+
+    dataset_id = _prepare_prediction_test(
+        authenticated_client, monkeypatch, tmp_path, dataframe
+    )
+
+    training = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "passed", "task": "classification"},
+    )
+    assert training.status_code == 200, training.text
+
+    model_id = training.json()["model_id"]
+    artifact_path = ml_service.MODEL_DIR / f"{model_id}.joblib"
+    original_artifact = ml_service.joblib.load(artifact_path)
+
+    invalid_outputs = [
+        np.array([1]),
+        np.array([0, 1, 0]),
+        np.array([[0], [1]]),
+    ]
+
+    class FixedOutputPredictor:
+        def __init__(self, output):
+            self.output = output
+
+        def predict(self, features):
+            return self.output
+
+    for invalid_output in invalid_outputs:
+        artifact = dict(original_artifact)
+        artifact["model"] = FixedOutputPredictor(invalid_output)
+
+        monkeypatch.setattr(
+            ml_service.joblib,
+            "load",
+            lambda path, saved_artifact=artifact: saved_artifact,
+        )
+
+        try:
+            response = authenticated_client.post(
+                f"/models/{model_id}/predict",
+                json={"rows": [{"hours": 5}, {"hours": 6}]},
+            )
+        except Exception as exc:
+            raise AssertionError(
+                "Invalid prediction output must return a controlled HTTP response."
+            ) from exc
+
+        assert response.status_code == 500, response.text
+        assert response.json()["detail"] == (
+            "Prediction could not be generated."
+        )
