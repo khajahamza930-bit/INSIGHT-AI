@@ -144,6 +144,59 @@ def save_dataframe(
     return result
 
 
+def list_datasets(owner_id: str) -> list[dict]:
+    """Return available datasets belonging only to the supplied owner."""
+    if not isinstance(owner_id, str) or not owner_id.strip():
+        raise ValueError("A valid dataset owner is required.")
+
+    with database_connection() as connection:
+        records = connection.execute(
+            """
+            SELECT id, original_filename, storage_key, file_type,
+                   size_bytes, row_count, column_count, created_at
+            FROM datasets
+            WHERE owner_id = ?
+            ORDER BY created_at DESC, id DESC
+            """,
+            (owner_id,),
+        ).fetchall()
+
+    available = []
+    upload_root = UPLOAD_DIR.resolve()
+
+    for record in records:
+        storage_key = record["storage_key"]
+
+        if (
+            not isinstance(storage_key, str)
+            or Path(storage_key).name != storage_key
+            or Path(storage_key).suffix.lower() not in ALLOWED_EXTENSIONS
+        ):
+            continue
+
+        path = UPLOAD_DIR / storage_key
+
+        try:
+            path.resolve().relative_to(upload_root)
+        except (ValueError, OSError, RuntimeError):
+            continue
+
+        if not path.is_file():
+            continue
+
+        available.append({
+            "dataset_id": record["id"],
+            "filename": record["original_filename"],
+            "rows": record["row_count"],
+            "columns": record["column_count"],
+            "file_type": record["file_type"],
+            "size_bytes": record["size_bytes"],
+            "created_at": record["created_at"],
+        })
+
+    return available
+
+
 def get_dataset_path(dataset_id: str, owner_id: str) -> Path:
     try:
         safe_id = str(UUID(dataset_id))

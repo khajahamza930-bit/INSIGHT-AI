@@ -269,3 +269,39 @@ def test_failed_upload_write_removes_partial_file(tmp_path, monkeypatch):
         if item.name != "insight-test.db"
     ]
     assert remaining_files == []
+
+
+def test_dataset_library_lists_owned_uploads(authenticated_client):
+    first = upload_csv(authenticated_client, filename="first.csv")
+    second = upload_csv(
+        authenticated_client,
+        b"product,price\nLaptop,50000\nPhone,20000\n",
+        filename="second.csv",
+    )
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+
+    response = authenticated_client.get("/datasets")
+
+    assert response.status_code == 200
+    result = response.json()
+    assert "datasets" in result
+    assert len(result["datasets"]) == 2
+
+    listed = {item["filename"]: item for item in result["datasets"]}
+    assert set(listed) == {"first.csv", "second.csv"}
+
+    first_item = listed["first.csv"]
+    assert first_item["dataset_id"] == first.json()["dataset_id"]
+    assert first_item["rows"] == 3
+    assert first_item["columns"] == 3
+    assert first_item["file_type"] == "csv"
+    assert first_item["size_bytes"] > 0
+    assert first_item["created_at"]
+
+
+def test_dataset_library_requires_authentication(client):
+    response = client.get("/datasets")
+
+    assert response.status_code == 401
