@@ -48,7 +48,7 @@ class TrainingRequest(BaseModel):
 
 
 class PredictionRequest(BaseModel):
-    rows: list[dict]
+    rows: list[dict] = Field(min_length=1, max_length=1000)
 
 
 class MissingValueOperation(BaseModel):

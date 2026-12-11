@@ -202,3 +202,49 @@ def test_prediction_rejects_missing_features(authenticated_client, monkeypatch, 
     assert response.status_code == 400
     assert "Missing required feature columns" in response.json()["detail"]
 
+def test_prediction_rejects_empty_rows(authenticated_client):
+    response = authenticated_client.post(
+        "/models/00000000-0000-0000-0000-000000000001/predict",
+        json={"rows": []},
+    )
+
+    assert response.status_code == 422
+
+
+def test_prediction_rejects_more_than_1000_rows(authenticated_client):
+    response = authenticated_client.post(
+        "/models/00000000-0000-0000-0000-000000000001/predict",
+        json={"rows": [{"hours": 1}] * 1001},
+    )
+
+    assert response.status_code == 422
+
+
+def test_account_cannot_predict_with_another_users_model(
+    authenticated_client,
+    other_authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setattr(ml_service, "MODEL_DIR", tmp_path / "models")
+
+    dataframe = pd.DataFrame({
+        "hours": list(range(20)),
+        "passed": [0, 1] * 10,
+    })
+    dataset_id = upload_dataframe(authenticated_client, dataframe)
+
+    training = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "passed", "task": "classification"},
+    )
+    assert training.status_code == 200, training.text
+
+    model_id = training.json()["model_id"]
+
+    response = other_authenticated_client.post(
+        f"/models/{model_id}/predict",
+        json={"rows": [{"hours": 5}, {"hours": 12}]},
+    )
+
+    assert response.status_code == 404

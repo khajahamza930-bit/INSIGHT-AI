@@ -1,4 +1,5 @@
 from io import BytesIO
+import zipfile
 
 import pandas as pd
 import pytest
@@ -136,6 +137,42 @@ def test_excel_upload_and_preview(authenticated_client):
     assert preview.status_code == 200
     assert isinstance(preview.json()["rows"], list)
     assert preview.json()["preview_count"] == 2
+
+
+def test_xlsx_uncompressed_size_limit(monkeypatch):
+    buffer = BytesIO()
+
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        with archive.open("xl/large.xml", "w") as entry:
+            chunk = b"0" * (1024 * 1024)
+            for _ in range(201):
+                entry.write(chunk)
+
+    monkeypatch.setattr(
+        dataset_service.pd,
+        "read_excel",
+        lambda *args, **kwargs: pd.DataFrame({"value": [1]}),
+    )
+
+    with pytest.raises(ValueError, match="uncompressed size"):
+        dataset_service._read_dataframe(buffer.getvalue(), ".xlsx")
+
+
+def test_xlsx_archive_entry_limit(monkeypatch):
+    buffer = BytesIO()
+
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for index in range(10001):
+            archive.writestr(f"xl/entry-{index}.xml", b"")
+
+    monkeypatch.setattr(
+        dataset_service.pd,
+        "read_excel",
+        lambda *args, **kwargs: pd.DataFrame({"value": [1]}),
+    )
+
+    with pytest.raises(ValueError, match="too many entries"):
+        dataset_service._read_dataframe(buffer.getvalue(), ".xlsx")
 
 
 def test_unsupported_file_rejected(authenticated_client):
@@ -305,3 +342,50 @@ def test_dataset_library_requires_authentication(client):
     response = client.get("/datasets")
 
     assert response.status_code == 401
+
+def test_account_cannot_access_another_users_dataset(
+    authenticated_client,
+    other_authenticated_client,
+):
+    upload = upload_csv(authenticated_client)
+    assert upload.status_code == 200, upload.text
+    dataset_id = upload.json()["dataset_id"]
+
+    other_datasets = other_authenticated_client.get("/datasets")
+    assert other_datasets.status_code == 200
+    assert dataset_id not in other_datasets.text
+
+    dataset_url = f"/datasets/{dataset_id}"
+
+    protected_requests = [
+        other_authenticated_client.get(f"{dataset_url}/preview"),
+        other_authenticated_client.get(f"{dataset_url}/distribution?column=score"),
+        other_authenticated_client.get(f"{dataset_url}/summary"),
+        other_authenticated_client.get(f"{dataset_url}/eda"),
+        other_authenticated_client.get(f"{dataset_url}/clean/suggestions"),
+        other_authenticated_client.post(
+            f"{dataset_url}/clean/preview",
+            json={
+                "missing_values": [],
+                "drop_duplicates": False,
+                "type_conversions": [],
+            },
+        ),
+        other_authenticated_client.post(
+            f"{dataset_url}/clean",
+            json={
+                "missing_values": [],
+                "drop_duplicates": False,
+                "type_conversions": [],
+            },
+        ),
+        other_authenticated_client.get(f"{dataset_url}/download"),
+        other_authenticated_client.post(
+            f"{dataset_url}/train",
+            json={"target_column": "score", "task": "regression"},
+        ),
+    ]
+
+    assert [response.status_code for response in protected_requests] == [
+        404
+    ] * len(protected_requests)

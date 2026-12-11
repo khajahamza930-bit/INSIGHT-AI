@@ -1,5 +1,6 @@
 import json
 import os
+import zipfile
 from io import BytesIO
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -12,6 +13,8 @@ from backend.app.database import database_connection
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 UPLOAD_DIR = PROJECT_ROOT / "data" / "uploads"
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_XLSX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
+MAX_XLSX_ARCHIVE_ENTRIES = 10_000
 ALLOWED_EXTENSIONS = {".csv", ".xlsx"}
 
 
@@ -21,6 +24,18 @@ def _read_dataframe(content: bytes, extension: str) -> pd.DataFrame:
             return pd.read_csv(BytesIO(content), encoding="utf-8-sig")
         except UnicodeDecodeError:
             return pd.read_csv(BytesIO(content), encoding="cp1252")
+
+    with zipfile.ZipFile(BytesIO(content)) as archive:
+        entries = archive.infolist()
+
+        if len(entries) > MAX_XLSX_ARCHIVE_ENTRIES:
+            raise ValueError("Excel workbook contains too many entries.")
+
+        uncompressed_size = sum(entry.file_size for entry in entries)
+        if uncompressed_size > MAX_XLSX_UNCOMPRESSED_BYTES:
+            raise ValueError(
+                "Excel workbook exceeds the 200 MB uncompressed size limit."
+            )
 
     return pd.read_excel(BytesIO(content), engine="openpyxl")
 
