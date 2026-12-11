@@ -73,6 +73,12 @@ function App() {
   const fileInputRef = useRef(null)
   const datasetLoadRequestRef = useRef(0)
   const distributionRequestRef = useRef(0)
+  const datasetLibraryRequestRef = useRef(0)
+  const accountSessionRef = useRef(user?.id || null)
+  const [datasetLibrary, setDatasetLibrary] = useState([])
+  const [datasetLibraryLoading, setDatasetLibraryLoading] = useState(false)
+  const [datasetLibraryError, setDatasetLibraryError] = useState('')
+  const [datasetOpeningId, setDatasetOpeningId] = useState(null)
   const [dataset, setDataset] = useState(null)
   const [summary, setSummary] = useState(null)
   const [edaReport, setEdaReport] = useState(null)
@@ -126,6 +132,7 @@ function App() {
         if (!active) return
 
         if (response.ok && result.user) {
+          accountSessionRef.current = result.user.id
           setUser(result.user)
         } else if (response.status !== 401) {
           setAuthNotice(result.detail || 'Could not verify your session. Please sign in.')
@@ -145,6 +152,52 @@ function App() {
       active = false
     }
   }, [])
+
+  useEffect(() => {
+    let active = true
+    const requestId = ++datasetLibraryRequestRef.current
+
+    if (!user?.id) {
+      return () => {
+        active = false
+      }
+    }
+
+    async function loadLibrary() {
+      setDatasetLibraryLoading(true)
+      setDatasetLibraryError('')
+
+      try {
+        const response = await apiFetch(`${API_BASE}/datasets`)
+        const result = await response.json().catch(() => ({}))
+
+        if (!response.ok) {
+          throw new Error(result.detail || 'Could not load your saved datasets.')
+        }
+
+        if (active && requestId === datasetLibraryRequestRef.current) {
+          setDatasetLibrary(Array.isArray(result.datasets) ? result.datasets : [])
+        }
+      } catch (libraryError) {
+        if (active && requestId === datasetLibraryRequestRef.current) {
+          setDatasetLibraryError(
+            libraryError.message || 'Could not load your saved datasets.',
+          )
+        }
+      } finally {
+        if (active && requestId === datasetLibraryRequestRef.current) {
+          setDatasetLibraryLoading(false)
+        }
+      }
+    }
+
+    loadLibrary()
+
+    return () => {
+      active = false
+    }
+  }, [user?.id])
+
   const chartData = useMemo(
     () => distribution?.bins?.map((item) => ({
       name: item.label,
@@ -199,6 +252,16 @@ function App() {
         const result = await response.json().catch(() => ({}))
         throw new Error(result.detail || 'Sign out failed. Please try again.')
       }
+
+      // Invalidate pending requests and clear account-owned UI state.
+      accountSessionRef.current = null
+      datasetLibraryRequestRef.current += 1
+      setDatasetLibrary([])
+      setDatasetLibraryLoading(false)
+      setDatasetLibraryError('')
+      setDatasetOpeningId(null)
+      resetDataset()
+      setLoading(false)
 
       setUser(null)
       setAuthNotice('')
@@ -407,9 +470,41 @@ function App() {
     }
   }
 
-  async function handleUpload(selectedFile) {
-    if (!selectedFile) return
+  async function refreshDatasetLibrary() {
+    if (!user?.id) return
 
+    const requestId = ++datasetLibraryRequestRef.current
+    setDatasetLibraryLoading(true)
+    setDatasetLibraryError('')
+
+    try {
+      const response = await apiFetch(`${API_BASE}/datasets`)
+      const result = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(result.detail || 'Could not refresh your saved datasets.')
+      }
+
+      if (requestId === datasetLibraryRequestRef.current) {
+        setDatasetLibrary(Array.isArray(result.datasets) ? result.datasets : [])
+      }
+    } catch (libraryError) {
+      if (requestId === datasetLibraryRequestRef.current) {
+        setDatasetLibraryError(
+          libraryError.message || 'Could not refresh your saved datasets.',
+        )
+      }
+    } finally {
+      if (requestId === datasetLibraryRequestRef.current) {
+        setDatasetLibraryLoading(false)
+      }
+    }
+  }
+
+  async function handleUpload(selectedFile) {
+    if (!selectedFile || !user?.id) return
+
+    const uploadAccountId = user.id
     const extension = selectedFile.name.split('.').pop()?.toLowerCase()
     if (!['csv', 'xlsx'].includes(extension)) {
       setError('Please select a CSV or XLSX file.')
@@ -439,7 +534,16 @@ function App() {
         throw new Error(result.detail || 'Dataset upload failed.')
       }
 
+      if (accountSessionRef.current !== uploadAccountId) return
+
+      await refreshDatasetLibrary()
+
+      if (accountSessionRef.current !== uploadAccountId) return
+
       await loadDataset(result)
+
+      if (accountSessionRef.current !== uploadAccountId) return
+
       setActiveNav('Overview')
     } catch (uploadError) {
       setError(
@@ -770,6 +874,21 @@ function App() {
     setPredictionValues({})
     setPredictionResult(null)
     setPredictionError('')
+    setPredictionValues({})
+    setTrainingTask('auto')
+    setTrainingError('')
+    setCleaningMissing({})
+    setCleaningTypes({})
+    setCleaningOutliers({})
+    setCleaningDropColumns([])
+    setCleaningSuggestions(null)
+    setCleaningSuggestionsLoading(false)
+    setCleaningDropDuplicates(false)
+    setCleaningPreview(null)
+    setCleaningResult(null)
+    setCleaningLoading(false)
+    setCleaningError('')
+    setPreviewPage(0)
     setSearch('')
     setError('')
   }
@@ -793,6 +912,7 @@ function App() {
     return (
       <AuthScreen
         onAuthenticated={(authenticatedUser) => {
+          accountSessionRef.current = authenticatedUser.id
           setUser(authenticatedUser)
           setAuthNotice('')
           setAuthStatus('ready')
@@ -845,8 +965,8 @@ function App() {
             >
               <Icon size={18} />
               <span>{label}</span>
-              {label === 'Datasets' && dataset && (
-                <span className="nav-count">1</span>
+              {label === 'Datasets' && datasetLibrary.length > 0 && (
+                <span className="nav-count">{datasetLibrary.length}</span>
               )}
             </button>
           ))}
@@ -878,13 +998,14 @@ function App() {
               <span>Signed in</span>
             </div>
             <button
-              className="icon-button"
+              className="signout-button"
               onClick={handleLogout}
               disabled={authBusy}
               aria-label="Sign out"
               title="Sign out"
             >
-              {authBusy ? <LoaderCircle size={17} /> : <LogOut size={17} />}
+              {authBusy ? <LoaderCircle size={16} /> : <LogOut size={16} />}
+              <span>{authBusy ? 'Signing out...' : 'Sign out'}</span>
             </button>
           </div>
         </div>
@@ -955,7 +1076,126 @@ function App() {
             </div>
           )}
 
-          {!dataset ? (
+          {activeNav === 'Datasets' ? (
+            <section className="dataset-library">
+              <div className="dataset-library-heading">
+                <div>
+                  <h2>Saved datasets</h2>
+                  <p>Your uploaded files are saved to your account and can be reopened anytime.</p>
+                </div>
+                <button
+                  className="secondary-button"
+                  type="button"
+                  onClick={refreshDatasetLibrary}
+                  disabled={datasetLibraryLoading}
+                >
+                  {datasetLibraryLoading
+                    ? <LoaderCircle className="spin" size={16} />
+                    : <RefreshCw size={16} />}
+                  Refresh
+                </button>
+              </div>
+
+              {datasetLibraryError && (
+                <div className="dataset-library-error" role="alert">
+                  <AlertCircle size={17} />
+                  <span>{datasetLibraryError}</span>
+                  <button type="button" onClick={refreshDatasetLibrary}>
+                    Try again
+                  </button>
+                </div>
+              )}
+
+              {datasetLibraryLoading && datasetLibrary.length === 0 ? (
+                <div className="dataset-library-empty" role="status">
+                  <LoaderCircle className="spin" size={25} />
+                  <strong>Loading your datasets...</strong>
+                  <span>Fetching files saved to your account.</span>
+                </div>
+              ) : datasetLibrary.length > 0 ? (
+                <div className="dataset-library-grid">
+                  {datasetLibrary.map((item) => (
+                    <article className="dataset-library-card" key={item.dataset_id}>
+                      <div className="dataset-library-card-header">
+                        <div className="dataset-file-icon">
+                          <FileSpreadsheet size={21} />
+                        </div>
+                        <span className="dataset-library-type">
+                          {String(item.file_type || 'FILE').toUpperCase()}
+                        </span>
+                      </div>
+
+                      <h3 title={item.filename}>{item.filename}</h3>
+
+                      <div className="dataset-library-meta">
+                        <span><strong>{Number(item.rows || 0).toLocaleString()}</strong> rows</span>
+                        <span><strong>{Number(item.columns || 0).toLocaleString()}</strong> columns</span>
+                        <span>
+                          <strong>
+                            {Number(item.size_bytes || 0) < 1024
+                              ? `${Number(item.size_bytes || 0)} B`
+                              : Number(item.size_bytes || 0) < 1048576
+                                ? `${(Number(item.size_bytes || 0) / 1024).toFixed(1)} KB`
+                                : `${(Number(item.size_bytes || 0) / 1048576).toFixed(1)} MB`}
+                          </strong>
+                          {' '}size
+                        </span>
+                      </div>
+
+                      <div className="dataset-library-card-footer">
+                        <span>
+                          {item.created_at
+                            ? new Date(item.created_at).toLocaleDateString()
+                            : 'Saved dataset'}
+                        </span>
+                        <button
+                          className="primary-button"
+                          type="button"
+                          disabled={datasetOpeningId !== null || loading}
+                          onClick={async () => {
+                            setDatasetOpeningId(item.dataset_id)
+                            setError('')
+                            try {
+                              await loadDataset(item)
+                              setActiveNav('Overview')
+                            } catch (openError) {
+                              setError(
+                                openError.message || 'Could not open this saved dataset.',
+                              )
+                            } finally {
+                              setDatasetOpeningId(null)
+                            }
+                          }}
+                        >
+                          {datasetOpeningId === item.dataset_id
+                            ? <LoaderCircle className="spin" size={15} />
+                            : <ArrowUpRight size={15} />}
+                          {datasetOpeningId === item.dataset_id ? 'Opening...' : 'Open dataset'}
+                        </button>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <div className="dataset-library-empty">
+                  <div className="dataset-library-empty-icon">
+                    <Database size={25} />
+                  </div>
+                  <strong>No saved datasets yet</strong>
+                  <span>Upload a CSV or Excel file to add it to your library.</span>
+                  <button
+                    className="primary-button"
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={loading}
+                  >
+                    <Upload size={16} />
+                    Upload dataset
+                  </button>
+                </div>
+              )}
+            </section>
+          ) : !dataset ? (
             <>
               <section className="welcome-panel">
                 <div className="welcome-copy">

@@ -318,7 +318,10 @@ def get_eda_report(dataset_id: str, owner_id: str) -> dict:
             ),
         }
 
-        if pd.api.types.is_numeric_dtype(series):
+        if (
+            pd.api.types.is_numeric_dtype(series)
+            and not pd.api.types.is_bool_dtype(series)
+        ):
             values = pd.to_numeric(series, errors="coerce")
             values = values[values.map(math.isfinite)]
 

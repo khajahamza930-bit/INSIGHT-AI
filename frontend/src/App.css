@@ -2141,3 +2141,227 @@ tbody tr:hover {
   font-size: 11px;
   line-height: 1.6;
 }
+
+
+/* Saved dataset library */
+.dataset-library {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.dataset-library-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.dataset-library-heading h2 {
+  margin: 0;
+  color: #e8f0f7;
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.dataset-library-heading p {
+  margin: 6px 0 0;
+  color: #8193a7;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.dataset-library-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}
+
+.dataset-library-card {
+  min-width: 0;
+  padding: 17px;
+  border: 1px solid #26394b;
+  border-radius: 12px;
+  background: #101e2d;
+  transition: border-color 160ms ease, transform 160ms ease;
+}
+
+.dataset-library-card:hover {
+  border-color: #39766f;
+  transform: translateY(-2px);
+}
+
+.dataset-library-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dataset-library-type {
+  padding: 4px 8px;
+  border: 1px solid #31534f;
+  border-radius: 20px;
+  color: #78d8c8;
+  background: #17312f;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.dataset-library-card h3 {
+  overflow: hidden;
+  margin: 15px 0 13px;
+  color: #e8f0f7;
+  font-size: 13px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dataset-library-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  color: #8193a7;
+  font-size: 10px;
+}
+
+.dataset-library-meta strong {
+  color: #cbd8e4;
+  font-weight: 650;
+}
+
+.dataset-library-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 17px;
+  padding-top: 13px;
+  border-top: 1px solid #26394b;
+}
+
+.dataset-library-card-footer > span {
+  color: #8193a7;
+  font-size: 10px;
+}
+
+.dataset-library-card-footer .primary-button {
+  min-height: 34px;
+  padding: 0 11px;
+  font-size: 10px;
+}
+
+.dataset-library-empty {
+  display: flex;
+  min-height: 245px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 28px;
+  border: 1px dashed #34495d;
+  border-radius: 13px;
+  background: rgba(16, 30, 45, 0.55);
+  text-align: center;
+}
+
+.dataset-library-empty > strong {
+  color: #dce7f1;
+  font-size: 14px;
+}
+
+.dataset-library-empty > span {
+  max-width: 340px;
+  color: #8193a7;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.dataset-library-empty-icon {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  place-items: center;
+  margin-bottom: 3px;
+  border: 1px solid #31534f;
+  border-radius: 13px;
+  color: #78d8c8;
+  background: #17312f;
+}
+
+.dataset-library-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid #71433e;
+  border-radius: 9px;
+  color: #f0b0a8;
+  background: rgba(105, 48, 43, 0.18);
+  font-size: 11px;
+}
+
+.dataset-library-error span {
+  flex: 1;
+}
+
+.dataset-library-error button {
+  border: 0;
+  color: #f0c1ba;
+  background: transparent;
+  cursor: pointer;
+  font-size: 10px;
+  font-weight: 650;
+}
+
+@media (max-width: 640px) {
+  .dataset-library-heading {
+    align-items: flex-start;
+  }
+
+  .dataset-library-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .dataset-library-card-footer {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+
+
+/* Visible account sign-out control */
+.signout-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  flex-shrink: 0;
+  padding: 8px 10px;
+  border: 1px solid #354456;
+  border-radius: 8px;
+  background: #172638;
+  color: #b5c5d5;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease, border-color 0.18s ease;
+}
+
+.signout-button:hover:not(:disabled) {
+  background: #3a2028;
+  border-color: #a34d5b;
+  color: #ffb8c1;
+}
+
+.signout-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.signout-button:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 3px;
+}
