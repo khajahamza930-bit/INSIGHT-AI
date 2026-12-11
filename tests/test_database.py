@@ -4,6 +4,8 @@ import pytest
 
 from backend.app.database import (
     SCHEMA_VERSION,
+    _migrate_v1_to_v2,
+    _open_connection,
     database_connection,
     initialize_database,
 )
@@ -366,7 +368,7 @@ def test_v1_migration_preserves_existing_records_and_creates_backup(tmp_path):
             "SELECT version FROM schema_info WHERE id = 1"
         ).fetchone()["version"]
 
-        assert version == 2
+        assert version == 3
 
         assert connection.execute(
             "SELECT email FROM users WHERE id = 'user-1'"
@@ -399,20 +401,25 @@ def test_v1_migration_preserves_existing_records_and_creates_backup(tmp_path):
             "PRAGMA foreign_key_check"
         ).fetchall() == []
 
-    backups = list(tmp_path.glob("insight.db.backup-*"))
-    assert len(backups) == 1
+    backups = sorted(tmp_path.glob("insight.db.backup-*"))
+    assert len(backups) == 2
 
-    backup_connection = sqlite3.connect(backups[0])
-    backup_version = backup_connection.execute(
-        "SELECT version FROM schema_info WHERE id = 1"
-    ).fetchone()[0]
-    backup_integrity = backup_connection.execute(
-        "PRAGMA integrity_check"
-    ).fetchone()[0]
-    backup_connection.close()
+    backup_versions = set()
 
-    assert backup_version == 1
-    assert backup_integrity == "ok"
+    for backup_path in backups:
+        backup_connection = sqlite3.connect(backup_path)
+        backup_version = backup_connection.execute(
+            "SELECT version FROM schema_info WHERE id = 1"
+        ).fetchone()[0]
+        backup_integrity = backup_connection.execute(
+            "PRAGMA integrity_check"
+        ).fetchone()[0]
+        backup_connection.close()
+
+        assert backup_integrity == "ok"
+        backup_versions.add(backup_version)
+
+    assert backup_versions == {1, 2}
 
 
 def test_v1_migration_rejects_cross_owner_model_and_rolls_back(tmp_path):
@@ -480,3 +487,126 @@ def test_future_schema_version_is_rejected(tmp_path):
 
     with pytest.raises(RuntimeError, match="Unsupported database schema version"):
         initialize_database(database_path)
+
+def create_v2_database(database_path):
+    """Create a genuine version-2 database for migration tests."""
+    create_v1_database(database_path)
+
+    connection = _open_connection(database_path)
+    try:
+        _migrate_v1_to_v2(connection, database_path)
+    finally:
+        connection.close()
+
+
+def test_v2_migration_preserves_records_and_creates_backup(tmp_path):
+    database_path = tmp_path / "insight.db"
+    create_v2_database(database_path)
+
+    initialize_database(database_path)
+
+    with database_connection(database_path) as connection:
+        version = connection.execute(
+            "SELECT version FROM schema_info WHERE id = 1"
+        ).fetchone()["version"]
+
+        assert version == 3
+
+        columns = {
+            row["name"]
+            for row in connection.execute(
+                "PRAGMA table_info(sessions)"
+            ).fetchall()
+        }
+        assert "csrf_token_hash" in columns
+
+        session = connection.execute(
+            """
+            SELECT user_id, token_hash, csrf_token_hash
+            FROM sessions
+            WHERE id = 'session-1'
+            """
+        ).fetchone()
+
+        assert session["user_id"] == "user-1"
+        assert session["token_hash"] == "token-hash-1"
+        assert session["csrf_token_hash"] is None
+
+        assert connection.execute(
+            "SELECT COUNT(*) FROM datasets"
+        ).fetchone()[0] == 1
+
+        assert connection.execute(
+            "SELECT COUNT(*) FROM models"
+        ).fetchone()[0] == 1
+
+        assert connection.execute(
+            "PRAGMA foreign_key_check"
+        ).fetchall() == []
+
+    backups = sorted(tmp_path.glob("insight.db.backup-*"))
+    assert len(backups) == 2
+
+    backup_versions = []
+    for backup_path in backups:
+        backup_connection = sqlite3.connect(backup_path)
+        backup_versions.append(
+            backup_connection.execute(
+                "SELECT version FROM schema_info WHERE id = 1"
+            ).fetchone()[0]
+        )
+        assert backup_connection.execute(
+            "PRAGMA integrity_check"
+        ).fetchone()[0] == "ok"
+        backup_connection.close()
+
+    assert set(backup_versions) == {1, 2}
+
+
+def test_v2_migration_refuses_existing_csrf_column(tmp_path):
+    database_path = tmp_path / "insight.db"
+    create_v2_database(database_path)
+
+    with database_connection(database_path) as connection:
+        connection.execute(
+            "ALTER TABLE sessions ADD COLUMN csrf_token_hash TEXT"
+        )
+
+    with pytest.raises(RuntimeError, match="already exists"):
+        initialize_database(database_path)
+
+    with database_connection(database_path) as connection:
+        version = connection.execute(
+            "SELECT version FROM schema_info WHERE id = 1"
+        ).fetchone()["version"]
+
+        assert version == 2
+        assert connection.execute(
+            "PRAGMA integrity_check"
+        ).fetchone()[0] == "ok"
+
+def test_fresh_database_includes_csrf_session_column(tmp_path):
+    database_path = tmp_path / "fresh.db"
+
+    initialize_database(database_path)
+
+    with database_connection(database_path) as connection:
+        version = connection.execute(
+            "SELECT version FROM schema_info WHERE id = 1"
+        ).fetchone()["version"]
+
+        columns = {
+            row["name"]
+            for row in connection.execute(
+                "PRAGMA table_info(sessions)"
+            ).fetchall()
+        }
+
+        assert version == SCHEMA_VERSION == 3
+        assert "csrf_token_hash" in columns
+        assert connection.execute(
+            "PRAGMA integrity_check"
+        ).fetchone()[0] == "ok"
+        assert connection.execute(
+            "PRAGMA foreign_key_check"
+        ).fetchall() == []

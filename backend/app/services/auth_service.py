@@ -1,6 +1,7 @@
 """Authentication and server-side session services."""
 
 import hashlib
+import hmac
 import re
 import secrets
 import sqlite3
@@ -214,20 +215,31 @@ def create_session(
         session_token.encode("utf-8")
     ).hexdigest()
 
+    csrf_token = secrets.token_urlsafe(32)
+    csrf_token_hash = hashlib.sha256(
+        csrf_token.encode("utf-8")
+    ).hexdigest()
+
     expires_at = _format_timestamp(_utc_now() + duration)
 
     with database_connection(db_path) as connection:
         cursor = connection.execute(
             """
             INSERT INTO sessions (
-                id, user_id, token_hash, expires_at
+                id, user_id, token_hash, expires_at, csrf_token_hash
             )
-            SELECT ?, id, ?, ?
+            SELECT ?, id, ?, ?, ?
             FROM users
             WHERE id = ?
               AND is_active = 1
             """,
-            (session_id, token_hash, expires_at, user_id),
+            (
+                session_id,
+                token_hash,
+                expires_at,
+                csrf_token_hash,
+                user_id,
+            ),
         )
 
         if cursor.rowcount != 1:
@@ -236,6 +248,7 @@ def create_session(
     return {
         "session_id": session_id,
         "token": session_token,
+        "csrf_token": csrf_token,
         "expires_at": expires_at,
     }
 
@@ -308,3 +321,47 @@ def revoke_session(
         )
 
     return cursor.rowcount == 1
+
+def verify_csrf_token(
+    session_id: str,
+    csrf_token: str,
+    db_path=None,
+) -> bool:
+    """Verify a CSRF token against an active session."""
+    if (
+        not isinstance(session_id, str)
+        or not session_id.strip()
+        or not isinstance(csrf_token, str)
+        or not csrf_token
+    ):
+        return False
+
+    supplied_hash = hashlib.sha256(
+        csrf_token.encode("utf-8")
+    ).hexdigest()
+
+    now = _format_timestamp(_utc_now())
+
+    with database_connection(db_path) as connection:
+        result = connection.execute(
+            """
+            SELECT sessions.csrf_token_hash
+            FROM sessions
+            JOIN users ON users.id = sessions.user_id
+            WHERE sessions.id = ?
+              AND sessions.revoked_at IS NULL
+              AND sessions.expires_at > ?
+              AND users.is_active = 1
+            """,
+            (session_id, now),
+        ).fetchone()
+
+    if result is None:
+        return False
+
+    stored_hash = result["csrf_token_hash"]
+
+    if not isinstance(stored_hash, str) or not stored_hash:
+        return False
+
+    return hmac.compare_digest(stored_hash, supplied_hash)

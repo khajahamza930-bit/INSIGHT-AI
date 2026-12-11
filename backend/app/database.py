@@ -16,7 +16,7 @@ DATABASE_PATH = Path(
     )
 ).expanduser()
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 SCHEMA_STATEMENTS = (
@@ -56,6 +56,7 @@ SCHEMA_STATEMENTS = (
             strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
         ),
         revoked_at TEXT,
+        csrf_token_hash TEXT,
         FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     )
     """,
@@ -347,7 +348,7 @@ def _migrate_v1_to_v2(
             )
             WHERE id = 1
             """,
-            (SCHEMA_VERSION,),
+            (2,),
         )
 
         violations = connection.execute(
@@ -368,6 +369,85 @@ def _migrate_v1_to_v2(
 
     finally:
         connection.execute("PRAGMA foreign_keys = ON")
+
+    violations = connection.execute(
+        "PRAGMA foreign_key_check"
+    ).fetchall()
+
+    if violations:
+        raise RuntimeError(
+            "Foreign-key verification failed after migration."
+        )
+
+
+
+def _migrate_v2_to_v3(
+    connection: sqlite3.Connection,
+    database_path: Path,
+) -> None:
+    """Add per-session CSRF token hash storage."""
+    columns = {
+        row["name"]
+        for row in connection.execute(
+            "PRAGMA table_info(sessions)"
+        ).fetchall()
+    }
+
+    if "csrf_token_hash" in columns:
+        raise RuntimeError(
+            "The CSRF session column already exists. "
+            "Refusing to modify an inconsistent schema."
+        )
+
+    if "sessions" not in {
+        row["name"]
+        for row in connection.execute(
+            """
+            SELECT name
+            FROM sqlite_master
+            WHERE type = 'table'
+            """
+        ).fetchall()
+    }:
+        raise RuntimeError(
+            "The sessions table is missing. Refusing migration."
+        )
+
+    _create_database_backup(connection, database_path)
+
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+
+        connection.execute(
+            "ALTER TABLE sessions ADD COLUMN csrf_token_hash TEXT"
+        )
+
+        connection.execute(
+            """
+            UPDATE schema_info
+            SET version = 3,
+                updated_at = (
+                    strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                )
+            WHERE id = 1
+            """
+        )
+
+        violations = connection.execute(
+            "PRAGMA foreign_key_check"
+        ).fetchall()
+
+        if violations:
+            raise RuntimeError(
+                "Database migration produced foreign-key violations. "
+                "The migration has been rolled back."
+            )
+
+        connection.commit()
+
+    except Exception:
+        connection.rollback()
+        raise
 
     violations = connection.execute(
         "PRAGMA foreign_key_check"
@@ -421,6 +501,9 @@ def initialize_database(
 
             if current_version == 1:
                 _migrate_v1_to_v2(connection, path)
+                _migrate_v2_to_v3(connection, path)
+            elif current_version == 2:
+                _migrate_v2_to_v3(connection, path)
             elif current_version != SCHEMA_VERSION:
                 raise RuntimeError(
                     f"Unsupported database schema version: "

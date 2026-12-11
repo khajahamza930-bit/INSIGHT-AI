@@ -12,6 +12,7 @@ from backend.app.services.auth_service import (
     normalize_email,
     revoke_session,
     verify_password,
+    verify_csrf_token,
 )
 
 
@@ -272,4 +273,114 @@ def test_invalid_session_tokens_are_rejected(auth_db):
     assert get_session_user(None) is None
     assert not revoke_session("")
     assert not revoke_session(None)
+
+def test_session_stores_only_csrf_token_hash(auth_db):
+    user = create_user(
+        "csrf-storage@example.test",
+        "Strong-Authentication-Password-2026",
+        auth_db,
+    )
+
+    session = create_session(user["id"], db_path=auth_db)
+
+    assert isinstance(session["csrf_token"], str)
+    assert len(session["csrf_token"]) >= 40
+
+    with database_connection(auth_db) as connection:
+        stored = connection.execute(
+            """
+            SELECT csrf_token_hash
+            FROM sessions
+            WHERE id = ?
+            """,
+            (session["session_id"],),
+        ).fetchone()
+
+    assert stored["csrf_token_hash"] is not None
+    assert len(stored["csrf_token_hash"]) == 64
+    assert stored["csrf_token_hash"] != session["csrf_token"]
+    assert stored["csrf_token_hash"] != session["token"]
+
+
+def test_csrf_token_validation_accepts_correct_token(auth_db):
+    user = create_user(
+        "csrf-valid@example.test",
+        "Strong-Authentication-Password-2026",
+        auth_db,
+    )
+
+    session = create_session(user["id"], db_path=auth_db)
+
+    assert verify_csrf_token(
+        session["session_id"],
+        session["csrf_token"],
+        auth_db,
+    )
+
+
+def test_csrf_token_validation_rejects_incorrect_token(auth_db):
+    user = create_user(
+        "csrf-invalid@example.test",
+        "Strong-Authentication-Password-2026",
+        auth_db,
+    )
+
+    session = create_session(user["id"], db_path=auth_db)
+
+    assert not verify_csrf_token(
+        session["session_id"],
+        "incorrect-csrf-token",
+        auth_db,
+    )
+
+
+def test_csrf_token_validation_rejects_invalid_inputs(auth_db):
+    assert not verify_csrf_token("", "some-token", auth_db)
+    assert not verify_csrf_token(None, "some-token", auth_db)
+    assert not verify_csrf_token("some-session", "", auth_db)
+    assert not verify_csrf_token("some-session", None, auth_db)
+    assert not verify_csrf_token("missing-session", "some-token", auth_db)
+
+
+def test_csrf_token_validation_rejects_revoked_session(auth_db):
+    user = create_user(
+        "csrf-revoked@example.test",
+        "Strong-Authentication-Password-2026",
+        auth_db,
+    )
+
+    session = create_session(user["id"], db_path=auth_db)
+    assert revoke_session(session["token"], auth_db)
+
+    assert not verify_csrf_token(
+        session["session_id"],
+        session["csrf_token"],
+        auth_db,
+    )
+
+
+def test_csrf_token_validation_rejects_expired_session(auth_db):
+    user = create_user(
+        "csrf-expired@example.test",
+        "Strong-Authentication-Password-2026",
+        auth_db,
+    )
+
+    session = create_session(user["id"], db_path=auth_db)
+
+    with database_connection(auth_db) as connection:
+        connection.execute(
+            """
+            UPDATE sessions
+            SET expires_at = ?
+            WHERE id = ?
+            """,
+            ("2000-01-01T00:00:00Z", session["session_id"]),
+        )
+
+    assert not verify_csrf_token(
+        session["session_id"],
+        session["csrf_token"],
+        auth_db,
+    )
 
