@@ -248,3 +248,91 @@ def test_account_cannot_predict_with_another_users_model(
     )
 
     assert response.status_code == 404
+
+
+def test_prediction_returns_server_error_for_corrupt_artifact(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    import pandas as pd
+
+    dataframe = pd.DataFrame({
+        "hours": list(range(20)),
+        "passed": [0, 1] * 10,
+    })
+
+    dataset_id = _prepare_prediction_test(
+        authenticated_client, monkeypatch, tmp_path, dataframe
+    )
+
+    training = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "passed", "task": "classification"},
+    )
+    assert training.status_code == 200, training.text
+
+    model_id = training.json()["model_id"]
+    artifact_path = ml_service.MODEL_DIR / f"{model_id}.joblib"
+    artifact_path.write_bytes(b"corrupted model artifact")
+
+    try:
+        response = authenticated_client.post(
+            f"/models/{model_id}/predict",
+            json={"rows": [{"hours": 5}]},
+        )
+    except Exception as exc:
+        raise AssertionError(
+            "Corrupted model artifacts must return a controlled HTTP response."
+        ) from exc
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == (
+        "Saved model artifact is unavailable or invalid."
+    )
+
+
+def test_prediction_returns_server_error_for_malformed_artifact(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    import pandas as pd
+
+    dataframe = pd.DataFrame({
+        "hours": list(range(20)),
+        "passed": [0, 1] * 10,
+    })
+
+    dataset_id = _prepare_prediction_test(
+        authenticated_client, monkeypatch, tmp_path, dataframe
+    )
+
+    training = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "passed", "task": "classification"},
+    )
+    assert training.status_code == 200, training.text
+
+    model_id = training.json()["model_id"]
+
+    monkeypatch.setattr(
+        ml_service.joblib,
+        "load",
+        lambda path: {"feature_columns": ["hours"]},
+    )
+
+    try:
+        response = authenticated_client.post(
+            f"/models/{model_id}/predict",
+            json={"rows": [{"hours": 5}]},
+        )
+    except Exception as exc:
+        raise AssertionError(
+            "Malformed model artifacts must return a controlled HTTP response."
+        ) from exc
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == (
+        "Saved model artifact is unavailable or invalid."
+    )

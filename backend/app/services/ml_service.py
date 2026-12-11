@@ -28,6 +28,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 MODEL_DIR = PROJECT_ROOT / "data" / "models"
 
 
+class ModelArtifactError(RuntimeError):
+    """Raised when a saved model artifact cannot be safely used."""
+
+
 def _detect_task(target: pd.Series) -> str:
     if (
         not pd.api.types.is_numeric_dtype(target)
@@ -342,7 +346,7 @@ def predict_model(
     with database_connection() as connection:
         record = connection.execute(
             """
-            SELECT storage_key
+            SELECT storage_key, dataset_id, task, target_column
             FROM models
             WHERE id = ? AND owner_id = ?
             """,
@@ -375,11 +379,50 @@ def predict_model(
     if any(not isinstance(row, dict) for row in rows):
         raise ValueError("Each prediction row must be an object.")
 
-    artifact = joblib.load(artifact_path)
-    feature_columns = artifact.get("feature_columns", [])
+    try:
+        artifact = joblib.load(artifact_path)
+    except Exception as exc:
+        raise ModelArtifactError(
+            "Saved model artifact is unavailable or invalid."
+        ) from exc
 
-    if not feature_columns:
-        raise ValueError("The saved model has no feature columns.")
+    if not isinstance(artifact, dict):
+        raise ModelArtifactError(
+            "Saved model artifact is unavailable or invalid."
+        )
+
+    feature_columns = artifact.get("feature_columns")
+    model = artifact.get("model")
+    artifact_task = artifact.get("task")
+    artifact_target = artifact.get("target_column")
+
+    if (
+        artifact.get("model_id") != normalized_id
+        or not isinstance(artifact_task, str)
+        or artifact_task not in {"classification", "regression"}
+        or artifact_task != record["task"]
+        or (
+            record["dataset_id"] is not None
+            and artifact.get("dataset_id") != record["dataset_id"]
+        )
+        or (
+            record["target_column"] is not None
+            and artifact_target != record["target_column"]
+        )
+        or not isinstance(artifact_target, str)
+        or not artifact_target.strip()
+        or not isinstance(feature_columns, list)
+        or not feature_columns
+        or any(
+            not isinstance(column, str) or not column.strip()
+            for column in feature_columns
+        )
+        or len(feature_columns) != len(set(feature_columns))
+        or not callable(getattr(model, "predict", None))
+    ):
+        raise ModelArtifactError(
+            "Saved model artifact is unavailable or invalid."
+        )
 
     features = pd.DataFrame(rows)
     missing_columns = [
@@ -395,7 +438,7 @@ def predict_model(
 
     # Ignore extra input fields and preserve the training feature order.
     features = features.loc[:, feature_columns]
-    predictions = artifact["model"].predict(features).tolist()
+    predictions = model.predict(features).tolist()
 
     return {
         "model_id": normalized_id,
