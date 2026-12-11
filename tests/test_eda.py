@@ -1,19 +1,19 @@
-def upload_eda_csv(client, content):
-    return client.post(
+def upload_eda_csv(authenticated_client, content):
+    return authenticated_client.post(
         "/datasets/upload",
         files={"file": ("eda.csv", content, "text/csv")},
     )
 
 
-def test_eda_report_returns_overview_and_column_statistics(client):
+def test_eda_report_returns_overview_and_column_statistics(authenticated_client):
     upload = upload_eda_csv(
-        client,
+        authenticated_client,
         b"name,age,score\nAsha,21,90\nRahul,,80\nAsha,21,90\n",
     )
     assert upload.status_code == 200
 
     dataset_id = upload.json()["dataset_id"]
-    response = client.get(f"/datasets/{dataset_id}/eda")
+    response = authenticated_client.get(f"/datasets/{dataset_id}/eda")
 
     assert response.status_code == 200
     report = response.json()
@@ -29,15 +29,15 @@ def test_eda_report_returns_overview_and_column_statistics(client):
     assert columns["name"]["categorical"]["top_values"][0]["value"] == "Asha"
 
 
-def test_eda_detects_outliers_and_strong_correlations(client):
+def test_eda_detects_outliers_and_strong_correlations(authenticated_client):
     upload = upload_eda_csv(
-        client,
+        authenticated_client,
         b"x,y\n1,2\n2,4\n3,6\n4,8\n100,200\n",
     )
     assert upload.status_code == 200
 
     dataset_id = upload.json()["dataset_id"]
-    response = client.get(f"/datasets/{dataset_id}/eda")
+    response = authenticated_client.get(f"/datasets/{dataset_id}/eda")
 
     assert response.status_code == 200
     report = response.json()
@@ -53,15 +53,15 @@ def test_eda_detects_outliers_and_strong_correlations(client):
     )
 
 
-def test_eda_handles_constant_numeric_columns(client):
+def test_eda_handles_constant_numeric_columns(authenticated_client):
     upload = upload_eda_csv(
-        client,
+        authenticated_client,
         b"category,value\na,5\nb,5\nc,5\n",
     )
     assert upload.status_code == 200
 
     dataset_id = upload.json()["dataset_id"]
-    response = client.get(f"/datasets/{dataset_id}/eda")
+    response = authenticated_client.get(f"/datasets/{dataset_id}/eda")
 
     assert response.status_code == 200
     report = response.json()
@@ -71,24 +71,24 @@ def test_eda_handles_constant_numeric_columns(client):
     assert report["correlations"] == []
 
 
-def test_eda_rejects_invalid_dataset_id(client):
-    response = client.get("/datasets/not-a-uuid/eda")
+def test_eda_rejects_invalid_dataset_id(authenticated_client):
+    response = authenticated_client.get("/datasets/not-a-uuid/eda")
     assert response.status_code == 400
 
 
-def test_eda_returns_404_for_missing_dataset(client):
-    response = client.get(
+def test_eda_returns_404_for_missing_dataset(authenticated_client):
+    response = authenticated_client.get(
         "/datasets/00000000-0000-0000-0000-000000000000/eda"
     )
     assert response.status_code == 404
 
-def test_distribution_uses_all_rows_and_returns_histogram_counts(client):
+def test_distribution_uses_all_rows_and_returns_histogram_counts(authenticated_client):
     rows = ["value"] + [str(number) for number in range(1, 51)]
-    upload = upload_eda_csv(client, "\n".join(rows).encode("utf-8"))
+    upload = upload_eda_csv(authenticated_client, "\n".join(rows).encode("utf-8"))
     assert upload.status_code == 200
 
     dataset_id = upload.json()["dataset_id"]
-    response = client.get(
+    response = authenticated_client.get(
         f"/datasets/{dataset_id}/distribution?column=value&bins=5"
     )
 
@@ -101,15 +101,15 @@ def test_distribution_uses_all_rows_and_returns_histogram_counts(client):
     assert sum(item["count"] for item in result["bins"]) == 50
 
 
-def test_distribution_handles_missing_and_constant_values(client):
+def test_distribution_handles_missing_and_constant_values(authenticated_client):
     upload = upload_eda_csv(
-        client,
+        authenticated_client,
         b"value,other\n5,a\n5,b\n,c\n5,d\n",
     )
     assert upload.status_code == 200
 
     dataset_id = upload.json()["dataset_id"]
-    response = client.get(
+    response = authenticated_client.get(
         f"/datasets/{dataset_id}/distribution?column=value&bins=8"
     )
 
@@ -122,14 +122,14 @@ def test_distribution_handles_missing_and_constant_values(client):
     assert sum(item["count"] for item in result["bins"]) == 3
 
 
-def test_distribution_rejects_unknown_and_non_numeric_columns(client):
-    upload = upload_eda_csv(client, b"name,score\nAsha,90\nRahul,80\n")
+def test_distribution_rejects_unknown_and_non_numeric_columns(authenticated_client):
+    upload = upload_eda_csv(authenticated_client, b"name,score\nAsha,90\nRahul,80\n")
     dataset_id = upload.json()["dataset_id"]
 
-    unknown = client.get(
+    unknown = authenticated_client.get(
         f"/datasets/{dataset_id}/distribution?column=missing"
     )
-    non_numeric = client.get(
+    non_numeric = authenticated_client.get(
         f"/datasets/{dataset_id}/distribution?column=name"
     )
 
@@ -137,25 +137,25 @@ def test_distribution_rejects_unknown_and_non_numeric_columns(client):
     assert non_numeric.status_code == 400
 
 
-def test_distribution_validates_bin_count(client):
-    upload = upload_eda_csv(client, b"value\n1\n2\n3\n")
+def test_distribution_validates_bin_count(authenticated_client):
+    upload = upload_eda_csv(authenticated_client, b"value\n1\n2\n3\n")
     dataset_id = upload.json()["dataset_id"]
 
-    response = client.get(
+    response = authenticated_client.get(
         f"/datasets/{dataset_id}/distribution?column=value&bins=2"
     )
     assert response.status_code == 422
 
 
-def test_distribution_rejects_invalid_dataset_id(client):
-    response = client.get(
+def test_distribution_rejects_invalid_dataset_id(authenticated_client):
+    response = authenticated_client.get(
         "/datasets/not-a-uuid/distribution?column=value"
     )
     assert response.status_code == 400
 
-def test_eda_reports_quality_score_and_low_information_columns(client):
+def test_eda_reports_quality_score_and_low_information_columns(authenticated_client):
     upload = upload_eda_csv(
-        client,
+        authenticated_client,
         b"name,constant,empty,value\n"
         b"A,5,,1\n"
         b"A,5,,1\n"
@@ -164,7 +164,7 @@ def test_eda_reports_quality_score_and_low_information_columns(client):
     assert upload.status_code == 200
 
     dataset_id = upload.json()["dataset_id"]
-    response = client.get(f"/datasets/{dataset_id}/eda")
+    response = authenticated_client.get(f"/datasets/{dataset_id}/eda")
 
     assert response.status_code == 200
     report = response.json()
@@ -190,15 +190,15 @@ def test_eda_reports_quality_score_and_low_information_columns(client):
     }.issubset(recommendation_types)
 
 
-def test_eda_quality_score_is_perfect_for_clean_data(client):
+def test_eda_quality_score_is_perfect_for_clean_data(authenticated_client):
     upload = upload_eda_csv(
-        client,
+        authenticated_client,
         b"name,score\nAsha,90\nRahul,80\nZoya,85\n",
     )
     assert upload.status_code == 200
 
     dataset_id = upload.json()["dataset_id"]
-    response = client.get(f"/datasets/{dataset_id}/eda")
+    response = authenticated_client.get(f"/datasets/{dataset_id}/eda")
 
     assert response.status_code == 200
     quality = response.json()["quality"]

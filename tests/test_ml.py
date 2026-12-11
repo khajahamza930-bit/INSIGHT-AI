@@ -2,14 +2,14 @@ from io import BytesIO
 
 import pandas as pd
 
-from backend.app.services import ml_service
+from backend.app.services import dataset_service, ml_service
 
 
-def upload_dataframe(client, dataframe):
+def upload_dataframe(authenticated_client, dataframe):
     buffer = BytesIO()
     dataframe.to_csv(buffer, index=False)
 
-    response = client.post(
+    response = authenticated_client.post(
         "/datasets/upload",
         files={"file": ("training.csv", buffer.getvalue(), "text/csv")},
     )
@@ -18,7 +18,7 @@ def upload_dataframe(client, dataframe):
     return response.json()["dataset_id"]
 
 
-def test_classification_training(client, tmp_path, monkeypatch):
+def test_classification_training(authenticated_client, tmp_path, monkeypatch):
     monkeypatch.setattr(ml_service, "MODEL_DIR", tmp_path / "models")
 
     dataframe = pd.DataFrame({
@@ -27,9 +27,9 @@ def test_classification_training(client, tmp_path, monkeypatch):
         "purchased": ["yes", "no"] * 10,
     })
 
-    dataset_id = upload_dataframe(client, dataframe)
+    dataset_id = upload_dataframe(authenticated_client, dataframe)
 
-    response = client.post(
+    response = authenticated_client.post(
         f"/datasets/{dataset_id}/train",
         json={"target_column": "purchased", "task": "classification"},
     )
@@ -53,7 +53,7 @@ def test_classification_training(client, tmp_path, monkeypatch):
     assert (ml_service.MODEL_DIR / f"{result['model_id']}.joblib").is_file()
 
 
-def test_regression_training(client, tmp_path, monkeypatch):
+def test_regression_training(authenticated_client, tmp_path, monkeypatch):
     monkeypatch.setattr(ml_service, "MODEL_DIR", tmp_path / "models")
 
     dataframe = pd.DataFrame({
@@ -62,9 +62,9 @@ def test_regression_training(client, tmp_path, monkeypatch):
         "salary": [30000 + value * 2500 for value in range(20)],
     })
 
-    dataset_id = upload_dataframe(client, dataframe)
+    dataset_id = upload_dataframe(authenticated_client, dataframe)
 
-    response = client.post(
+    response = authenticated_client.post(
         f"/datasets/{dataset_id}/train",
         json={"target_column": "salary", "task": "regression"},
     )
@@ -84,7 +84,7 @@ def test_regression_training(client, tmp_path, monkeypatch):
     assert isinstance(evaluation["beats_baseline"], bool)
 
 
-def test_auto_detects_classification(client, tmp_path, monkeypatch):
+def test_auto_detects_classification(authenticated_client, tmp_path, monkeypatch):
     monkeypatch.setattr(ml_service, "MODEL_DIR", tmp_path / "models")
 
     dataframe = pd.DataFrame({
@@ -92,9 +92,9 @@ def test_auto_detects_classification(client, tmp_path, monkeypatch):
         "passed": [0, 1] * 10,
     })
 
-    dataset_id = upload_dataframe(client, dataframe)
+    dataset_id = upload_dataframe(authenticated_client, dataframe)
 
-    response = client.post(
+    response = authenticated_client.post(
         f"/datasets/{dataset_id}/train",
         json={"target_column": "passed", "task": "auto"},
     )
@@ -103,15 +103,15 @@ def test_auto_detects_classification(client, tmp_path, monkeypatch):
     assert response.json()["task"] == "classification"
 
 
-def test_training_rejects_unknown_target(client):
+def test_training_rejects_unknown_target(authenticated_client):
     dataframe = pd.DataFrame({
         "hours": list(range(10)),
         "passed": [0, 1] * 5,
     })
 
-    dataset_id = upload_dataframe(client, dataframe)
+    dataset_id = upload_dataframe(authenticated_client, dataframe)
 
-    response = client.post(
+    response = authenticated_client.post(
         f"/datasets/{dataset_id}/train",
         json={"target_column": "unknown", "task": "auto"},
     )
@@ -119,106 +119,86 @@ def test_training_rejects_unknown_target(client):
     assert response.status_code == 400
 
 
-def test_training_rejects_invalid_task(client):
+def test_training_rejects_invalid_task(authenticated_client):
     dataframe = pd.DataFrame({
         "hours": list(range(10)),
         "passed": [0, 1] * 5,
     })
 
-    dataset_id = upload_dataframe(client, dataframe)
+    dataset_id = upload_dataframe(authenticated_client, dataframe)
 
-    response = client.post(
+    response = authenticated_client.post(
         f"/datasets/{dataset_id}/train",
         json={"target_column": "passed", "task": "clustering"},
     )
 
     assert response.status_code == 422
 
-def _prepare_prediction_test(monkeypatch, tmp_path, dataframe):
-    from io import BytesIO
-    from fastapi.testclient import TestClient
+def _prepare_prediction_test(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+    dataframe,
+):
+    monkeypatch.setattr(dataset_service, "UPLOAD_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(ml_service, "MODEL_DIR", tmp_path / "models")
 
-    from backend.app.main import app
-    from backend.app.services import dataset_service, ml_service
-
-    dataset_service.UPLOAD_DIR = tmp_path / "uploads"
-    ml_service.MODEL_DIR = tmp_path / "models"
-
-    buffer = BytesIO()
-    dataframe.to_csv(buffer, index=False)
-
-    client = TestClient(app)
-    upload = client.post(
-        "/datasets/upload",
-        files={
-            "file": (
-                "prediction-training.csv",
-                buffer.getvalue(),
-                "text/csv",
-            )
-        },
-    )
-
-    assert upload.status_code == 200, upload.text
-    return client, upload.json()["dataset_id"]
+    dataset_id = upload_dataframe(authenticated_client, dataframe)
+    return dataset_id
 
 
-def test_saved_classifier_returns_predictions(monkeypatch, tmp_path):
+def test_saved_classifier_returns_predictions(authenticated_client, monkeypatch, tmp_path):
     import pandas as pd
 
     dataframe = pd.DataFrame({
-        "hours": list(range(20)),
-        "passed": [0, 1] * 10,
+    "hours": list(range(20)),
+    "passed": [0, 1] * 10,
     })
-    client, dataset_id = _prepare_prediction_test(
-        monkeypatch, tmp_path, dataframe
+    dataset_id = _prepare_prediction_test(
+    authenticated_client, monkeypatch, tmp_path, dataframe
+    )
+    training = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "passed", "task": "classification"},
+    )
+    assert training.status_code == 200, training.text
+    model_id = training.json()["model_id"]
+
+    response = authenticated_client.post(
+        f"/models/{model_id}/predict",
+        json={"rows": [{"hours": 3}, {"hours": 12}]},
     )
 
-    with client:
-        training = client.post(
-            f"/datasets/{dataset_id}/train",
-            json={"target_column": "passed", "task": "classification"},
-        )
-        assert training.status_code == 200, training.text
-        model_id = training.json()["model_id"]
-
-        response = client.post(
-            f"/models/{model_id}/predict",
-            json={"rows": [{"hours": 3}, {"hours": 12}]},
-        )
-
-        assert response.status_code == 200, response.text
-        result = response.json()
-        assert result["model_id"] == model_id
-        assert result["task"] == "classification"
-        assert result["count"] == 2
-        assert len(result["predictions"]) == 2
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["model_id"] == model_id
+    assert result["task"] == "classification"
+    assert result["count"] == 2
+    assert len(result["predictions"]) == 2
 
 
-def test_prediction_rejects_missing_features(monkeypatch, tmp_path):
+def test_prediction_rejects_missing_features(authenticated_client, monkeypatch, tmp_path):
     import pandas as pd
 
     dataframe = pd.DataFrame({
-        "hours": list(range(20)),
-        "passed": [0, 1] * 10,
+    "hours": list(range(20)),
+    "passed": [0, 1] * 10,
     })
-    client, dataset_id = _prepare_prediction_test(
-        monkeypatch, tmp_path, dataframe
+    dataset_id = _prepare_prediction_test(
+    authenticated_client, monkeypatch, tmp_path, dataframe
+    )
+    training = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "passed", "task": "classification"},
+    )
+    assert training.status_code == 200, training.text
+    model_id = training.json()["model_id"]
+
+    response = authenticated_client.post(
+        f"/models/{model_id}/predict",
+        json={"rows": [{"other_column": 5}]},
     )
 
-    with client:
-        training = client.post(
-            f"/datasets/{dataset_id}/train",
-            json={"target_column": "passed", "task": "classification"},
-        )
-        assert training.status_code == 200, training.text
-        model_id = training.json()["model_id"]
-
-        response = client.post(
-            f"/models/{model_id}/predict",
-            json={"rows": [{"other_column": 5}]},
-        )
-
-        assert response.status_code == 400
-        assert "Missing required feature columns" in response.json()["detail"]
+    assert response.status_code == 400
+    assert "Missing required feature columns" in response.json()["detail"]
 

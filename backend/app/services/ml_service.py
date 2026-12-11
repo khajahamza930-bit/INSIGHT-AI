@@ -1,6 +1,7 @@
+import json
 import math
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import joblib
 import numpy as np
@@ -19,6 +20,7 @@ from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
 
+from backend.app.database import database_connection
 from backend.app.services.dataset_service import load_dataset
 
 
@@ -45,9 +47,13 @@ def _detect_task(target: pd.Series) -> str:
 def train_model(
     dataset_id: str,
     target_column: str,
+    owner_id: str,
     task: str = "auto",
 ) -> dict:
-    dataframe = load_dataset(dataset_id)
+    if not isinstance(owner_id, str) or not owner_id.strip():
+        raise ValueError("A valid model owner is required.")
+
+    dataframe = load_dataset(dataset_id, owner_id)
 
     if not target_column or target_column not in dataframe.columns:
         raise ValueError("The selected target column does not exist.")
@@ -272,7 +278,39 @@ def train_model(
         "classes": classes,
     }
 
-    joblib.dump(artifact, MODEL_DIR / f"{model_id}.joblib")
+    stored_filename = f"{model_id}.joblib"
+    artifact_path = MODEL_DIR / stored_filename
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+
+    artifact_created = False
+    try:
+        joblib.dump(artifact, artifact_path)
+        artifact_created = True
+
+        with database_connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO models (
+                    id, owner_id, dataset_id, storage_key,
+                    algorithm, task, target_column, metrics_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    model_id,
+                    owner_id,
+                    dataset_id,
+                    stored_filename,
+                    type(estimator).__name__,
+                    selected_task,
+                    target_column,
+                    json.dumps(metrics),
+                ),
+            )
+    except Exception:
+        if artifact_created:
+            artifact_path.unlink(missing_ok=True)
+        raise
 
     return {
         "model_id": model_id,
@@ -287,16 +325,47 @@ def train_model(
         "classes": classes,
     }
 
-def predict_model(model_id: str, rows: list[dict]) -> dict:
-    """Generate predictions using a previously saved model."""
-    from uuid import UUID
-
+def predict_model(
+    model_id: str,
+    rows: list[dict],
+    owner_id: str,
+) -> dict:
+    """Generate predictions using a model owned by the current user."""
     try:
         normalized_id = str(UUID(model_id))
     except (ValueError, TypeError, AttributeError) as exc:
         raise ValueError("Invalid model ID.") from exc
 
-    artifact_path = MODEL_DIR / f"{normalized_id}.joblib"
+    if not isinstance(owner_id, str) or not owner_id.strip():
+        raise ValueError("A valid model owner is required.")
+
+    with database_connection() as connection:
+        record = connection.execute(
+            """
+            SELECT storage_key
+            FROM models
+            WHERE id = ? AND owner_id = ?
+            """,
+            (normalized_id, owner_id),
+        ).fetchone()
+
+    if record is None:
+        raise FileNotFoundError("Trained model was not found.")
+
+    storage_key = record["storage_key"]
+    if (
+        not isinstance(storage_key, str)
+        or Path(storage_key).name != storage_key
+        or Path(storage_key).suffix.lower() != ".joblib"
+    ):
+        raise FileNotFoundError("Model storage record is invalid.")
+
+    artifact_path = MODEL_DIR / storage_key
+    try:
+        artifact_path.resolve().relative_to(MODEL_DIR.resolve())
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise FileNotFoundError("Model storage record is invalid.") from exc
+
     if not artifact_path.is_file():
         raise FileNotFoundError("Trained model was not found.")
 

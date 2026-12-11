@@ -272,11 +272,20 @@ def health_check():
 
 
 @app.post("/datasets/upload")
-async def upload_dataset(file: UploadFile = File(...)):
+async def upload_dataset(
+    http_request: Request,
+    file: UploadFile = File(...),
+    user: dict = Depends(get_current_user),
+):
+    _require_csrf(http_request, user)
     content = await file.read(MAX_UPLOAD_BYTES + 1)
 
     try:
-        return save_dataset(file.filename or "", content)
+        return save_dataset(
+            file.filename or "",
+            content,
+            owner_id=user["id"],
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
@@ -288,9 +297,15 @@ def preview_dataset(
     dataset_id: str,
     limit: int = Query(default=10, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    user: dict = Depends(get_current_user),
 ):
     try:
-        return get_preview(dataset_id, limit, offset)
+        return get_preview(
+            dataset_id=dataset_id,
+            owner_id=user["id"],
+            limit=limit,
+            offset=offset,
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -302,9 +317,15 @@ def dataset_column_distribution(
     dataset_id: str,
     column: str = Query(..., min_length=1),
     bins: int = Query(default=10, ge=5, le=50),
+    user: dict = Depends(get_current_user),
 ):
     try:
-        return get_column_distribution(dataset_id, column, bins)
+        return get_column_distribution(
+            dataset_id=dataset_id,
+            owner_id=user["id"],
+            column=column,
+            bins=bins,
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -312,9 +333,12 @@ def dataset_column_distribution(
 
 
 @app.get("/datasets/{dataset_id}/summary")
-def summarize_dataset(dataset_id: str):
+def summarize_dataset(
+    dataset_id: str,
+    user: dict = Depends(get_current_user),
+):
     try:
-        return get_summary(dataset_id)
+        return get_summary(dataset_id, owner_id=user["id"])
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -322,9 +346,12 @@ def summarize_dataset(dataset_id: str):
 
 
 @app.get("/datasets/{dataset_id}/eda")
-def analyze_dataset(dataset_id: str):
+def analyze_dataset(
+    dataset_id: str,
+    user: dict = Depends(get_current_user),
+):
     try:
-        return get_eda_report(dataset_id)
+        return get_eda_report(dataset_id, owner_id=user["id"])
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -332,9 +359,15 @@ def analyze_dataset(dataset_id: str):
 
 
 @app.get("/datasets/{dataset_id}/clean/suggestions")
-def cleaning_suggestions(dataset_id: str):
+def cleaning_suggestions(
+    dataset_id: str,
+    user: dict = Depends(get_current_user),
+):
     try:
-        return get_cleaning_suggestions(dataset_id)
+        return get_cleaning_suggestions(
+            dataset_id,
+            owner_id=user["id"],
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -343,13 +376,18 @@ def cleaning_suggestions(dataset_id: str):
 
 @app.post("/datasets/{dataset_id}/clean/preview")
 def preview_dataset_cleaning(
+    http_request: Request,
     dataset_id: str,
     request: CleaningRequest,
+    user: dict = Depends(get_current_user),
 ):
+    _require_csrf(http_request, user)
+
     try:
         return preview_cleaning(
             dataset_id,
             request.model_dump(),
+            owner_id=user["id"],
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -359,13 +397,18 @@ def preview_dataset_cleaning(
 
 @app.post("/datasets/{dataset_id}/clean")
 def apply_dataset_cleaning(
+    http_request: Request,
     dataset_id: str,
     request: CleaningRequest,
+    user: dict = Depends(get_current_user),
 ):
+    _require_csrf(http_request, user)
+
     try:
         return clean_dataset(
             dataset_id,
             request.model_dump(),
+            owner_id=user["id"],
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -374,9 +417,15 @@ def apply_dataset_cleaning(
 
 
 @app.get("/datasets/{dataset_id}/download")
-def download_dataset(dataset_id: str):
+def download_dataset(
+    dataset_id: str,
+    user: dict = Depends(get_current_user),
+):
     try:
-        path = get_download_path(dataset_id)
+        path = get_download_path(
+            dataset_id,
+            owner_id=user["id"],
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -395,11 +444,19 @@ def download_dataset(dataset_id: str):
 
 
 @app.post("/datasets/{dataset_id}/train")
-def train_dataset_model(dataset_id: str, request: TrainingRequest):
+def train_dataset_model(
+    http_request: Request,
+    dataset_id: str,
+    request: TrainingRequest,
+    user: dict = Depends(get_current_user),
+):
+    _require_csrf(http_request, user)
+
     try:
         return train_model(
             dataset_id=dataset_id,
             target_column=request.target_column,
+            owner_id=user["id"],
             task=request.task,
         )
     except FileNotFoundError as exc:
@@ -409,11 +466,19 @@ def train_dataset_model(dataset_id: str, request: TrainingRequest):
 
 
 @app.post("/models/{model_id}/predict")
-def predict_with_model(model_id: str, request: PredictionRequest):
+def predict_with_model(
+    http_request: Request,
+    model_id: str,
+    request: PredictionRequest,
+    user: dict = Depends(get_current_user),
+):
+    _require_csrf(http_request, user)
+
     try:
         return predict_model(
             model_id=model_id,
             rows=request.rows,
+            owner_id=user["id"],
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

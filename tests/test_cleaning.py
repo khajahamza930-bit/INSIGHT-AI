@@ -2,8 +2,8 @@ import pandas as pd
 import pytest
 
 
-def upload_dataset(client, content=b"age,city,active\n20,Delhi,true\n,Delhi,false\n30,,true\n20,Delhi,true\n"):
-    response = client.post(
+def upload_dataset(authenticated_client, content=b"age,city,active\n20,Delhi,true\n,Delhi,false\n30,,true\n20,Delhi,true\n"):
+    response = authenticated_client.post(
         "/datasets/upload",
         files={"file": ("people.csv", content, "text/csv")},
     )
@@ -11,10 +11,10 @@ def upload_dataset(client, content=b"age,city,active\n20,Delhi,true\n,Delhi,fals
     return response.json()
 
 
-def test_clean_preview_does_not_modify_original(client):
-    uploaded = upload_dataset(client)
+def test_clean_preview_does_not_modify_original(authenticated_client):
+    uploaded = upload_dataset(authenticated_client)
 
-    response = client.post(
+    response = authenticated_client.post(
         f"/datasets/{uploaded['dataset_id']}/clean/preview",
         json={
             "missing_values": [
@@ -32,17 +32,17 @@ def test_clean_preview_does_not_modify_original(client):
     assert result["after"]["rows"] == 3
     assert result["after"]["missing_values"] == 0
 
-    original = client.get(
+    original = authenticated_client.get(
         f"/datasets/{uploaded['dataset_id']}/preview?limit=10"
     ).json()
     assert original["total_rows"] == 4
     assert original["rows"][1]["age"] is None
 
 
-def test_cleaned_dataset_is_saved_separately_and_downloadable(client):
-    uploaded = upload_dataset(client)
+def test_cleaned_dataset_is_saved_separately_and_downloadable(authenticated_client):
+    uploaded = upload_dataset(authenticated_client)
 
-    response = client.post(
+    response = authenticated_client.post(
         f"/datasets/{uploaded['dataset_id']}/clean",
         json={
             "missing_values": [
@@ -60,23 +60,23 @@ def test_cleaned_dataset_is_saved_separately_and_downloadable(client):
     assert cleaned["rows"] == 3
     assert cleaned["download_url"].endswith("/download")
 
-    original = client.get(
+    original = authenticated_client.get(
         f"/datasets/{uploaded['dataset_id']}/preview?limit=10"
     ).json()
     assert original["total_rows"] == 4
 
-    download = client.get(cleaned["download_url"])
+    download = authenticated_client.get(cleaned["download_url"])
     assert download.status_code == 200
     assert b"age,city,active" in download.content
 
 
-def test_cleaning_supports_row_removal_and_type_conversion(client):
+def test_cleaning_supports_row_removal_and_type_conversion(authenticated_client):
     uploaded = upload_dataset(
-        client,
+        authenticated_client,
         b"age,active\n20,true\n,0\n30,false\n",
     )
 
-    response = client.post(
+    response = authenticated_client.post(
         f"/datasets/{uploaded['dataset_id']}/clean/preview",
         json={
             "missing_values": [
@@ -97,10 +97,10 @@ def test_cleaning_supports_row_removal_and_type_conversion(client):
     assert result["preview"]["rows"][0]["active"] is True
 
 
-def test_cleaning_rejects_mean_for_categorical_column(client):
-    uploaded = upload_dataset(client)
+def test_cleaning_rejects_mean_for_categorical_column(authenticated_client):
+    uploaded = upload_dataset(authenticated_client)
 
-    response = client.post(
+    response = authenticated_client.post(
         f"/datasets/{uploaded['dataset_id']}/clean/preview",
         json={
             "missing_values": [
@@ -113,10 +113,10 @@ def test_cleaning_rejects_mean_for_categorical_column(client):
     assert "numeric" in response.json()["detail"].lower()
 
 
-def test_cleaning_rejects_invalid_column(client):
-    uploaded = upload_dataset(client)
+def test_cleaning_rejects_invalid_column(authenticated_client):
+    uploaded = upload_dataset(authenticated_client)
 
-    response = client.post(
+    response = authenticated_client.post(
         f"/datasets/{uploaded['dataset_id']}/clean/preview",
         json={
             "type_conversions": [
@@ -129,13 +129,13 @@ def test_cleaning_rejects_invalid_column(client):
     assert "does not exist" in response.json()["detail"]
 
 
-def test_cleaning_rejects_operations_that_remove_every_row(client):
+def test_cleaning_rejects_operations_that_remove_every_row(authenticated_client):
     uploaded = upload_dataset(
-        client,
+        authenticated_client,
         b"age,city\n,\n,\n",
     )
 
-    response = client.post(
+    response = authenticated_client.post(
         f"/datasets/{uploaded['dataset_id']}/clean/preview",
         json={
             "missing_values": [
@@ -148,15 +148,15 @@ def test_cleaning_rejects_operations_that_remove_every_row(client):
     assert "no rows" in response.json()["detail"].lower()
 
 
-def test_download_rejects_invalid_dataset_id(client):
-    response = client.get("/datasets/not-a-uuid/download")
+def test_download_rejects_invalid_dataset_id(authenticated_client):
+    response = authenticated_client.get("/datasets/not-a-uuid/download")
     assert response.status_code == 400
 
 
-def test_cleaning_rejects_invalid_type_conversion(client):
-    uploaded = upload_dataset(client)
+def test_cleaning_rejects_invalid_type_conversion(authenticated_client):
+    uploaded = upload_dataset(authenticated_client)
 
-    response = client.post(
+    response = authenticated_client.post(
         f"/datasets/{uploaded['dataset_id']}/clean/preview",
         json={
             "type_conversions": [
@@ -170,13 +170,13 @@ def test_cleaning_rejects_invalid_type_conversion(client):
 
 
 
-def test_cleaning_caps_numeric_outliers(client):
+def test_cleaning_caps_numeric_outliers(authenticated_client):
     uploaded = upload_dataset(
-        client,
+        authenticated_client,
         b"score,group\n10,A\n11,A\n12,B\n13,B\n14,A\n1000,B\n",
     )
 
-    response = client.post(
+    response = authenticated_client.post(
         f"/datasets/{uploaded['dataset_id']}/clean/preview",
         json={"outlier_operations": [{"column": "score", "strategy": "cap"}]},
     )
@@ -188,13 +188,13 @@ def test_cleaning_caps_numeric_outliers(client):
     assert result["preview"]["rows"][-1]["score"] < 1000
 
 
-def test_cleaning_can_remove_outlier_rows(client):
+def test_cleaning_can_remove_outlier_rows(authenticated_client):
     uploaded = upload_dataset(
-        client,
+        authenticated_client,
         b"score,group\n10,A\n11,A\n12,B\n13,B\n14,A\n1000,B\n",
     )
 
-    response = client.post(
+    response = authenticated_client.post(
         f"/datasets/{uploaded['dataset_id']}/clean/preview",
         json={
             "outlier_operations": [
@@ -209,10 +209,10 @@ def test_cleaning_can_remove_outlier_rows(client):
     assert result["after"]["rows"] == 5
 
 
-def test_cleaning_can_drop_selected_columns(client):
-    uploaded = upload_dataset(client)
+def test_cleaning_can_drop_selected_columns(authenticated_client):
+    uploaded = upload_dataset(authenticated_client)
 
-    response = client.post(
+    response = authenticated_client.post(
         f"/datasets/{uploaded['dataset_id']}/clean/preview",
         json={"drop_columns": ["active"]},
     )
@@ -222,10 +222,10 @@ def test_cleaning_can_drop_selected_columns(client):
     assert response.json()["after"]["columns"] == 2
 
 
-def test_cleaning_rejects_removing_all_columns(client):
-    uploaded = upload_dataset(client)
+def test_cleaning_rejects_removing_all_columns(authenticated_client):
+    uploaded = upload_dataset(authenticated_client)
 
-    response = client.post(
+    response = authenticated_client.post(
         f"/datasets/{uploaded['dataset_id']}/clean/preview",
         json={"drop_columns": ["age", "city", "active"]},
     )
@@ -234,10 +234,10 @@ def test_cleaning_rejects_removing_all_columns(client):
     assert "at least one column" in response.json()["detail"].lower()
 
 
-def test_cleaning_rejects_outlier_handling_for_categorical_column(client):
-    uploaded = upload_dataset(client)
+def test_cleaning_rejects_outlier_handling_for_categorical_column(authenticated_client):
+    uploaded = upload_dataset(authenticated_client)
 
-    response = client.post(
+    response = authenticated_client.post(
         f"/datasets/{uploaded['dataset_id']}/clean/preview",
         json={
             "outlier_operations": [
@@ -250,13 +250,13 @@ def test_cleaning_rejects_outlier_handling_for_categorical_column(client):
     assert "numeric" in response.json()["detail"].lower()
 
 
-def test_cleaning_suggestions_recommend_column_strategies(client):
+def test_cleaning_suggestions_recommend_column_strategies(authenticated_client):
     uploaded = upload_dataset(
-        client,
+        authenticated_client,
         b"age,city,empty\n10,A,\n20,A,\n30,,\n40,B,\n",
     )
 
-    response = client.get(
+    response = authenticated_client.get(
         f"/datasets/{uploaded['dataset_id']}/clean/suggestions"
     )
 
@@ -270,13 +270,13 @@ def test_cleaning_suggestions_recommend_column_strategies(client):
     assert suggestions["empty"]["suggested_missing_strategy"] == "drop_column"
 
 
-def test_outlier_row_removal_cannot_remove_every_row(client):
+def test_outlier_row_removal_cannot_remove_every_row(authenticated_client):
     uploaded = upload_dataset(
-        client,
+        authenticated_client,
         b"score\n1\n1\n1\n1\n1\n1\n",
     )
 
-    response = client.post(
+    response = authenticated_client.post(
         f"/datasets/{uploaded['dataset_id']}/clean/preview",
         json={
             "outlier_operations": [

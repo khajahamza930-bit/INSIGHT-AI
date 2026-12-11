@@ -34,6 +34,34 @@ import './App.css'
 
 const API_BASE = import.meta.env.VITE_API_URL || ''
 
+async function apiFetch(url, options = {}) {
+  const method = (options.method || 'GET').toUpperCase()
+  const headers = new Headers(options.headers || {})
+
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+    const csrfEntry = document.cookie
+      .split(';')
+      .map((item) => item.trim())
+      .find((item) => item.startsWith('insight_csrf='))
+
+    const csrfToken = csrfEntry
+      ? decodeURIComponent(csrfEntry.slice('insight_csrf='.length))
+      : ''
+
+    if (!csrfToken) {
+      throw new Error('The security token is missing. Refresh the page and try again.')
+    }
+
+    headers.set('X-CSRF-Token', csrfToken)
+  }
+
+  return fetch(url, {
+    ...options,
+    credentials: 'include',
+    headers,
+  })
+}
+
 const DistributionChart = lazy(() => import('./DistributionChart.jsx'))
 
 function App() {
@@ -89,7 +117,7 @@ function App() {
 
     async function checkSession() {
       try {
-        const response = await fetch(API_BASE + '/auth/me', {
+        const response = await apiFetch(API_BASE + '/auth/me', {
           credentials: 'include',
           headers: { Accept: 'application/json' },
         })
@@ -158,7 +186,7 @@ function App() {
         throw new Error('The security token is missing. Refresh the page and try again.')
       }
 
-      const response = await fetch(API_BASE + '/auth/logout', {
+      const response = await apiFetch(API_BASE + '/auth/logout', {
         method: 'POST',
         credentials: 'include',
         headers: {
@@ -198,7 +226,7 @@ function App() {
 
     try {
       const params = new URLSearchParams({ column, bins: String(bins) })
-      const response = await fetch(
+      const response = await apiFetch(
         API_BASE + '/datasets/' + encodeURIComponent(datasetId) +
         '/distribution?' + params.toString(),
       )
@@ -230,8 +258,8 @@ function App() {
     distributionRequestRef.current += 1
 
     const [summaryResponse, previewResponse] = await Promise.all([
-      fetch(`${API_BASE}/datasets/${datasetInfo.dataset_id}/summary`),
-      fetch(
+      apiFetch(`${API_BASE}/datasets/${datasetInfo.dataset_id}/summary`),
+      apiFetch(
         `${API_BASE}/datasets/${datasetInfo.dataset_id}/preview?limit=${PREVIEW_PAGE_SIZE}&offset=0`,
       ),
     ])
@@ -263,7 +291,7 @@ function App() {
     setCleaningError('')
 
     try {
-      const suggestionsResponse = await fetch(
+      const suggestionsResponse = await apiFetch(
         `${API_BASE}/datasets/${datasetInfo.dataset_id}/clean/suggestions`,
       )
       const suggestionsData = await suggestionsResponse.json().catch(() => ({}))
@@ -305,7 +333,7 @@ function App() {
     setEdaLoading(true)
 
     try {
-      const edaResponse = await fetch(
+      const edaResponse = await apiFetch(
         `${API_BASE}/datasets/${datasetInfo.dataset_id}/eda`,
       )
       const edaData = await edaResponse.json().catch(() => ({}))
@@ -361,7 +389,7 @@ function App() {
 
     try {
       const offset = safePage * PREVIEW_PAGE_SIZE
-      const response = await fetch(
+      const response = await apiFetch(
         `${API_BASE}/datasets/${dataset.dataset_id}/preview?limit=${PREVIEW_PAGE_SIZE}&offset=${offset}`,
       )
       const result = await response.json().catch(() => ({}))
@@ -400,7 +428,7 @@ function App() {
       const formData = new FormData()
       formData.append('file', selectedFile)
 
-      const response = await fetch(`${API_BASE}/datasets/upload`, {
+      const response = await apiFetch(`${API_BASE}/datasets/upload`, {
         method: 'POST',
         body: formData,
       })
@@ -556,7 +584,7 @@ function App() {
     setCleaningPreview(null)
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `${API_BASE}/datasets/${dataset.dataset_id}/clean/preview`,
         {
           method: 'POST',
@@ -588,7 +616,7 @@ function App() {
     setCleaningError('')
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `${API_BASE}/datasets/${dataset.dataset_id}/clean`,
         {
           method: 'POST',
@@ -625,7 +653,7 @@ function App() {
     setModelResult(null)
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `${API_BASE}/datasets/${dataset.dataset_id}/train`,
         {
           method: 'POST',
@@ -686,7 +714,7 @@ function App() {
         }
       }
 
-      const response = await fetch(
+      const response = await apiFetch(
         `${API_BASE}/models/${modelResult.model_id}/predict`,
         {
           method: 'POST',

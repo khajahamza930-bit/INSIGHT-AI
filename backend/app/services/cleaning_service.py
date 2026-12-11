@@ -1,15 +1,12 @@
 import json
-import os
-from io import BytesIO
 from pathlib import Path
-from uuid import uuid4
 
 import pandas as pd
 
 from backend.app.services.dataset_service import (
-    MAX_UPLOAD_BYTES,
     get_dataset_path,
     load_dataset,
+    save_dataframe,
 )
 
 
@@ -251,8 +248,8 @@ def _apply_operations(
     return result.reset_index(drop=True)
 
 
-def get_cleaning_suggestions(dataset_id: str) -> dict:
-    dataframe = load_dataset(dataset_id)
+def get_cleaning_suggestions(dataset_id: str, owner_id: str) -> dict:
+    dataframe = load_dataset(dataset_id, owner_id)
     suggestions = []
 
     for column in dataframe.columns:
@@ -335,54 +332,36 @@ def _build_result(
     }
 
 
-def preview_cleaning(dataset_id: str, operations: dict) -> dict:
-    original = load_dataset(dataset_id)
+def preview_cleaning(dataset_id: str, operations: dict, owner_id: str) -> dict:
+    original = load_dataset(dataset_id, owner_id)
     cleaned = _apply_operations(original, operations)
     return _build_result(dataset_id, original, cleaned)
 
 
-def clean_dataset(dataset_id: str, operations: dict) -> dict:
-    original = load_dataset(dataset_id)
+def clean_dataset(dataset_id: str, operations: dict, owner_id: str) -> dict:
+    original = load_dataset(dataset_id, owner_id)
     cleaned = _apply_operations(original, operations)
 
-    source_path = get_dataset_path(dataset_id)
+    source_path = get_dataset_path(dataset_id, owner_id)
     extension = source_path.suffix.lower()
 
-    if extension == ".csv":
-        content = cleaned.to_csv(index=False).encode("utf-8-sig")
-    else:
-        buffer = BytesIO()
-        cleaned.to_excel(buffer, index=False, engine="openpyxl")
-        content = buffer.getvalue()
-
-    if len(content) > MAX_UPLOAD_BYTES:
-        raise ValueError(
-            "The cleaned file exceeds the 20 MB storage limit."
-        )
-
-    cleaned_id = str(uuid4())
-    output_dir = source_path.parent
-    output_dir.mkdir(parents=True, exist_ok=True)
-    destination = output_dir / f"{cleaned_id}{extension}"
-    temporary = output_dir / f".{cleaned_id}{extension}.tmp"
-
-    try:
-        temporary.write_bytes(content)
-        os.replace(temporary, destination)
-    finally:
-        temporary.unlink(missing_ok=True)
+    saved_dataset = save_dataframe(
+        f"cleaned_{source_path.stem}{extension}",
+        cleaned,
+        owner_id,
+    )
 
     result = _build_result(dataset_id, original, cleaned)
     result.update({
-        "dataset_id": cleaned_id,
-        "filename": f"cleaned_{source_path.stem}{extension}",
-        "rows": int(len(cleaned)),
-        "columns": int(len(cleaned.columns)),
-        "column_names": [str(column) for column in cleaned.columns],
-        "download_url": f"/datasets/{cleaned_id}/download",
+        "dataset_id": saved_dataset["dataset_id"],
+        "filename": saved_dataset["filename"],
+        "rows": saved_dataset["rows"],
+        "columns": saved_dataset["columns"],
+        "column_names": saved_dataset["column_names"],
+        "download_url": saved_dataset["download_url"],
     })
     return result
 
 
-def get_download_path(dataset_id: str) -> Path:
-    return get_dataset_path(dataset_id)
+def get_download_path(dataset_id: str, owner_id: str) -> Path:
+    return get_dataset_path(dataset_id, owner_id)
