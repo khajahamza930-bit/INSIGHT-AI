@@ -1,6 +1,7 @@
+import json
 import math
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import joblib
 import numpy as np
@@ -19,6 +20,7 @@ from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
 
+from backend.app.database import database_connection
 from backend.app.services.dataset_service import load_dataset
 
 
@@ -45,9 +47,13 @@ def _detect_task(target: pd.Series) -> str:
 def train_model(
     dataset_id: str,
     target_column: str,
+    owner_id: str,
     task: str = "auto",
 ) -> dict:
-    dataframe = load_dataset(dataset_id)
+    if not isinstance(owner_id, str) or not owner_id.strip():
+        raise ValueError("A valid model owner is required.")
+
+    dataframe = load_dataset(dataset_id, owner_id)
 
     if not target_column or target_column not in dataframe.columns:
         raise ValueError("The selected target column does not exist.")
@@ -183,6 +189,18 @@ def train_model(
     pipeline.fit(X_train, y_train)
     predictions = pipeline.predict(X_test)
 
+    evaluation = {
+        "sample_size": (
+            "limited" if len(y_test) < 10
+            else "small" if len(y_test) < 30
+            else "larger"
+        ),
+        "evaluation_rows": int(len(y_test)),
+        "evaluation_coverage": round(
+            len(y_test) / len(dataframe) * 100,
+            1,
+        ),
+    }
     if selected_task == "classification":
         metrics = {
             "accuracy": round(float(accuracy_score(y_test, predictions)), 4),
@@ -191,6 +209,33 @@ def train_model(
                 4,
             ),
         }
+        test_class_counts = y_test.value_counts()
+        majority_class = y_train.value_counts().idxmax()
+        baseline_predictions = np.full(len(y_test), majority_class)
+        baseline_accuracy = float(
+            accuracy_score(y_test, baseline_predictions)
+        )
+        model_accuracy = float(accuracy_score(y_test, predictions))
+        minority_class_share = (
+            float(test_class_counts.min()) / len(y_test) * 100
+        )
+
+        evaluation.update({
+            "baseline_name": "majority_class",
+            "baseline_value": round(baseline_accuracy, 4),
+            "model_value": round(model_accuracy, 4),
+            "beats_baseline": bool(model_accuracy > baseline_accuracy),
+            "class_distribution": [
+                {
+                    "label": str(label),
+                    "count": int(count),
+                    "percentage": round(float(count) / len(y_test) * 100, 1),
+                }
+                for label, count in test_class_counts.items()
+            ],
+            "minority_class_share": round(minority_class_share, 1),
+            "class_imbalance_warning": minority_class_share < 10,
+        })
         classes = [str(value) for value in pipeline.named_steps["model"].classes_]
     else:
         metrics = {
@@ -201,6 +246,23 @@ def train_model(
             ),
             "r2": round(float(r2_score(y_test, predictions)), 4),
         }
+        baseline_prediction = float(y_train.mean())
+        baseline_predictions = np.full(
+            len(y_test),
+            baseline_prediction,
+            dtype=float,
+        )
+        baseline_mae = float(
+            mean_absolute_error(y_test, baseline_predictions)
+        )
+        model_mae = float(mean_absolute_error(y_test, predictions))
+
+        evaluation.update({
+            "baseline_name": "training_mean",
+            "baseline_value": round(baseline_mae, 4),
+            "model_value": round(model_mae, 4),
+            "beats_baseline": bool(model_mae < baseline_mae),
+        })
         classes = []
 
     model_id = str(uuid4())
@@ -216,7 +278,39 @@ def train_model(
         "classes": classes,
     }
 
-    joblib.dump(artifact, MODEL_DIR / f"{model_id}.joblib")
+    stored_filename = f"{model_id}.joblib"
+    artifact_path = MODEL_DIR / stored_filename
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+
+    artifact_created = False
+    try:
+        joblib.dump(artifact, artifact_path)
+        artifact_created = True
+
+        with database_connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO models (
+                    id, owner_id, dataset_id, storage_key,
+                    algorithm, task, target_column, metrics_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    model_id,
+                    owner_id,
+                    dataset_id,
+                    stored_filename,
+                    type(estimator).__name__,
+                    selected_task,
+                    target_column,
+                    json.dumps(metrics),
+                ),
+            )
+    except Exception:
+        if artifact_created:
+            artifact_path.unlink(missing_ok=True)
+        raise
 
     return {
         "model_id": model_id,
@@ -227,19 +321,51 @@ def train_model(
         "training_rows": int(len(X_train)),
         "testing_rows": int(len(X_test)),
         "metrics": metrics,
+        "evaluation": evaluation,
         "classes": classes,
     }
 
-def predict_model(model_id: str, rows: list[dict]) -> dict:
-    """Generate predictions using a previously saved model."""
-    from uuid import UUID
-
+def predict_model(
+    model_id: str,
+    rows: list[dict],
+    owner_id: str,
+) -> dict:
+    """Generate predictions using a model owned by the current user."""
     try:
         normalized_id = str(UUID(model_id))
     except (ValueError, TypeError, AttributeError) as exc:
         raise ValueError("Invalid model ID.") from exc
 
-    artifact_path = MODEL_DIR / f"{normalized_id}.joblib"
+    if not isinstance(owner_id, str) or not owner_id.strip():
+        raise ValueError("A valid model owner is required.")
+
+    with database_connection() as connection:
+        record = connection.execute(
+            """
+            SELECT storage_key
+            FROM models
+            WHERE id = ? AND owner_id = ?
+            """,
+            (normalized_id, owner_id),
+        ).fetchone()
+
+    if record is None:
+        raise FileNotFoundError("Trained model was not found.")
+
+    storage_key = record["storage_key"]
+    if (
+        not isinstance(storage_key, str)
+        or Path(storage_key).name != storage_key
+        or Path(storage_key).suffix.lower() != ".joblib"
+    ):
+        raise FileNotFoundError("Model storage record is invalid.")
+
+    artifact_path = MODEL_DIR / storage_key
+    try:
+        artifact_path.resolve().relative_to(MODEL_DIR.resolve())
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise FileNotFoundError("Model storage record is invalid.") from exc
+
     if not artifact_path.is_file():
         raise FileNotFoundError("Trained model was not found.")
 

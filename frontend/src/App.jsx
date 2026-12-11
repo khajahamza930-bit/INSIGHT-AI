@@ -1,20 +1,19 @@
-import { useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   BrainCircuit,
   Play,
-  Send,
   AlertCircle,
   ArrowUpRight,
   BarChart3,
   CheckCircle2,
-  Download,
   ChevronDown,
   CircleHelp,
   Database,
   FileSpreadsheet,
   LayoutDashboard,
   LoaderCircle,
+  LogOut,
   Menu,
   RefreshCw,
   Search,
@@ -23,21 +22,54 @@ import {
   Upload,
   X,
 } from 'lucide-react'
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
+
+import MLMetricGuide from './MLMetricGuide.jsx'
+
+import MLPredictionPanel from './MLPredictionPanel.jsx'
+import MLTrainingRecommendation from './MLTrainingRecommendation.jsx'
+import DataCleaningStudio from './DataCleaningStudio.jsx'
+
+import AuthScreen from './AuthScreen.jsx'
 import './App.css'
 
 const API_BASE = import.meta.env.VITE_API_URL || ''
 
+async function apiFetch(url, options = {}) {
+  const method = (options.method || 'GET').toUpperCase()
+  const headers = new Headers(options.headers || {})
+
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+    const csrfEntry = document.cookie
+      .split(';')
+      .map((item) => item.trim())
+      .find((item) => item.startsWith('insight_csrf='))
+
+    const csrfToken = csrfEntry
+      ? decodeURIComponent(csrfEntry.slice('insight_csrf='.length))
+      : ''
+
+    if (!csrfToken) {
+      throw new Error('The security token is missing. Refresh the page and try again.')
+    }
+
+    headers.set('X-CSRF-Token', csrfToken)
+  }
+
+  return fetch(url, {
+    ...options,
+    credentials: 'include',
+    headers,
+  })
+}
+
+const DistributionChart = lazy(() => import('./DistributionChart.jsx'))
+
 function App() {
   const PREVIEW_PAGE_SIZE = 20
+  const [authStatus, setAuthStatus] = useState('checking')
+  const [user, setUser] = useState(null)
+  const [authNotice, setAuthNotice] = useState('')
+  const [authBusy, setAuthBusy] = useState(false)
   const fileInputRef = useRef(null)
   const datasetLoadRequestRef = useRef(0)
   const distributionRequestRef = useRef(0)
@@ -79,6 +111,40 @@ function App() {
   const [cleaningResult, setCleaningResult] = useState(null)
   const [cleaningLoading, setCleaningLoading] = useState(false)
   const [cleaningError, setCleaningError] = useState('')
+
+  useEffect(() => {
+    let active = true
+
+    async function checkSession() {
+      try {
+        const response = await apiFetch(API_BASE + '/auth/me', {
+          credentials: 'include',
+          headers: { Accept: 'application/json' },
+        })
+        const result = await response.json().catch(() => ({}))
+
+        if (!active) return
+
+        if (response.ok && result.user) {
+          setUser(result.user)
+        } else if (response.status !== 401) {
+          setAuthNotice(result.detail || 'Could not verify your session. Please sign in.')
+        }
+      } catch {
+        if (active) {
+          setAuthNotice('Unable to connect to INSIGHT-AI. Please check that the backend is running.')
+        }
+      } finally {
+        if (active) setAuthStatus('ready')
+      }
+    }
+
+    checkSession()
+
+    return () => {
+      active = false
+    }
+  }, [])
   const chartData = useMemo(
     () => distribution?.bins?.map((item) => ({
       name: item.label,
@@ -100,6 +166,51 @@ function App() {
     )
   }, [preview, search])
 
+  const accountInitial = (user?.email?.[0] || 'U').toUpperCase()
+
+  async function handleLogout() {
+    setAuthBusy(true)
+    setAuthNotice('')
+
+    try {
+      const csrfEntry = document.cookie
+        .split(';')
+        .map((item) => item.trim())
+        .find((item) => item.startsWith('insight_csrf='))
+
+      const csrfToken = csrfEntry
+        ? decodeURIComponent(csrfEntry.slice('insight_csrf='.length))
+        : ''
+
+      if (!csrfToken) {
+        throw new Error('The security token is missing. Refresh the page and try again.')
+      }
+
+      const response = await apiFetch(API_BASE + '/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          Accept: 'application/json',
+          'X-CSRF-Token': csrfToken,
+        },
+      })
+
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}))
+        throw new Error(result.detail || 'Sign out failed. Please try again.')
+      }
+
+      setUser(null)
+      setAuthNotice('')
+      setError('')
+      setAuthStatus('ready')
+    } catch (logoutError) {
+      setAuthNotice(logoutError.message || 'Unable to sign out. Please try again.')
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
   async function fetchDistribution(datasetId, column, bins = 10) {
     const requestId = ++distributionRequestRef.current
 
@@ -115,7 +226,7 @@ function App() {
 
     try {
       const params = new URLSearchParams({ column, bins: String(bins) })
-      const response = await fetch(
+      const response = await apiFetch(
         API_BASE + '/datasets/' + encodeURIComponent(datasetId) +
         '/distribution?' + params.toString(),
       )
@@ -147,8 +258,8 @@ function App() {
     distributionRequestRef.current += 1
 
     const [summaryResponse, previewResponse] = await Promise.all([
-      fetch(`${API_BASE}/datasets/${datasetInfo.dataset_id}/summary`),
-      fetch(
+      apiFetch(`${API_BASE}/datasets/${datasetInfo.dataset_id}/summary`),
+      apiFetch(
         `${API_BASE}/datasets/${datasetInfo.dataset_id}/preview?limit=${PREVIEW_PAGE_SIZE}&offset=0`,
       ),
     ])
@@ -180,7 +291,7 @@ function App() {
     setCleaningError('')
 
     try {
-      const suggestionsResponse = await fetch(
+      const suggestionsResponse = await apiFetch(
         `${API_BASE}/datasets/${datasetInfo.dataset_id}/clean/suggestions`,
       )
       const suggestionsData = await suggestionsResponse.json().catch(() => ({}))
@@ -222,7 +333,7 @@ function App() {
     setEdaLoading(true)
 
     try {
-      const edaResponse = await fetch(
+      const edaResponse = await apiFetch(
         `${API_BASE}/datasets/${datasetInfo.dataset_id}/eda`,
       )
       const edaData = await edaResponse.json().catch(() => ({}))
@@ -278,7 +389,7 @@ function App() {
 
     try {
       const offset = safePage * PREVIEW_PAGE_SIZE
-      const response = await fetch(
+      const response = await apiFetch(
         `${API_BASE}/datasets/${dataset.dataset_id}/preview?limit=${PREVIEW_PAGE_SIZE}&offset=${offset}`,
       )
       const result = await response.json().catch(() => ({}))
@@ -317,7 +428,7 @@ function App() {
       const formData = new FormData()
       formData.append('file', selectedFile)
 
-      const response = await fetch(`${API_BASE}/datasets/upload`, {
+      const response = await apiFetch(`${API_BASE}/datasets/upload`, {
         method: 'POST',
         body: formData,
       })
@@ -473,7 +584,7 @@ function App() {
     setCleaningPreview(null)
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `${API_BASE}/datasets/${dataset.dataset_id}/clean/preview`,
         {
           method: 'POST',
@@ -505,7 +616,7 @@ function App() {
     setCleaningError('')
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `${API_BASE}/datasets/${dataset.dataset_id}/clean`,
         {
           method: 'POST',
@@ -542,7 +653,7 @@ function App() {
     setModelResult(null)
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `${API_BASE}/datasets/${dataset.dataset_id}/train`,
         {
           method: 'POST',
@@ -603,7 +714,7 @@ function App() {
         }
       }
 
-      const response = await fetch(
+      const response = await apiFetch(
         `${API_BASE}/models/${modelResult.model_id}/predict`,
         {
           method: 'POST',
@@ -669,6 +780,28 @@ function App() {
     { label: 'Analytics', icon: BarChart3 },
   ]
 
+  if (authStatus === 'checking') {
+    return (
+      <main className="auth-screen" role="status" aria-live="polite">
+        <LoaderCircle size={26} className="auth-loading-icon" />
+        <span>Checking your session...</span>
+      </main>
+    )
+  }
+
+  if (!user) {
+    return (
+      <AuthScreen
+        onAuthenticated={(authenticatedUser) => {
+          setUser(authenticatedUser)
+          setAuthNotice('')
+          setAuthStatus('ready')
+        }}
+        notice={authNotice}
+      />
+    )
+  }
+
   return (
     <div className="app-shell">
       <aside className={`sidebar ${mobileMenu ? 'sidebar-open' : ''}`}>
@@ -691,10 +824,10 @@ function App() {
 
         <div className="workspace-label">WORKSPACE</div>
         <div className="workspace-switch">
-          <div className="workspace-avatar">H</div>
+          <div className="workspace-avatar">{accountInitial}</div>
           <div className="workspace-info">
             <strong>My workspace</strong>
-            <span>Personal account</span>
+            <span>{user.email}</span>
           </div>
           <ChevronDown size={15} />
         </div>
@@ -739,13 +872,19 @@ function App() {
             <span className="coming-soon">COMING SOON</span>
           </div>
           <div className="profile">
-            <div className="profile-avatar">H</div>
+            <div className="profile-avatar">{accountInitial}</div>
             <div className="profile-info">
-              <strong>My account</strong>
-              <span>Free workspace</span>
+              <strong>{user.email}</strong>
+              <span>Signed in</span>
             </div>
-            <button className="icon-button" aria-label="Account options">
-              <Settings size={17} />
+            <button
+              className="icon-button"
+              onClick={handleLogout}
+              disabled={authBusy}
+              aria-label="Sign out"
+              title="Sign out"
+            >
+              {authBusy ? <LoaderCircle size={17} /> : <LogOut size={17} />}
             </button>
           </div>
         </div>
@@ -779,7 +918,7 @@ function App() {
               All systems operational
             </div>
             <div className="topbar-divider" />
-            <div className="topbar-avatar">H</div>
+            <div className="topbar-avatar">{accountInitial}</div>
           </div>
         </header>
 
@@ -923,281 +1062,32 @@ function App() {
                 </div>
               </section>
 
-              <section className="content-card cleaning-studio-card">
-                <div className="card-heading">
-                  <div>
-                    <h3><Sparkles size={19} /> Data Cleaning Studio</h3>
-                    <p>Prepare a clean copy without changing your original dataset.</p>
-                  </div>
-                  <span className="chart-badge">DATA PREPARATION</span>
-                </div>
-
-                <div className="cleaning-info">
-                  <Database size={17} />
-                  <span>
-                    Original dataset: <strong>{dataset.filename}</strong>.
-                    Cleaning creates a separate downloadable file.
-                  </span>
-                </div>
-
-                <div className="cleaning-suggestion-panel">
-                  <div className="cleaning-suggestion-copy">
-                    <strong><Sparkles size={15} /> Intelligent cleaning suggestions</strong>
-                    <span>
-                      Recommendations are based on missing values, column types,
-                      and detected numeric outliers.
-                    </span>
-                    {cleaningSuggestions && (
-                      <small>
-                        {cleaningSuggestions.total_missing_values ?? 0} missing
-                        values detected across {cleaningSuggestions.suggestions?.length ?? 0} columns.
-                      </small>
-                    )}
-                  </div>
-                  <button
-                    className="secondary-button"
-                    onClick={applyCleaningSuggestions}
-                    disabled={
-                      cleaningLoading ||
-                      cleaningSuggestionsLoading ||
-                      !cleaningSuggestions?.suggestions?.length
-                    }
-                  >
-                    {cleaningSuggestionsLoading
-                      ? <LoaderCircle className="spin" size={15} />
-                      : <Sparkles size={15} />}
-                    {cleaningSuggestionsLoading
-                      ? 'Analysing...'
-                      : 'Apply suggestions'}
-                  </button>
-                </div>
-
-                <div className="cleaning-columns">
-                  {summary.column_names.map((column) => (
-                    <div className="cleaning-column-row" key={column}>
-                      <div className="cleaning-column-name">
-                        <strong>{column}</strong>
-                        <span>{summary.numeric_columns.includes(column) ? 'Numeric column' : 'Other column'}</span>
-                        {cleaningSuggestions?.suggestions
-                          ?.filter((item) => item.column === column)
-                          .map((item) => (
-                            <small className="cleaning-suggestion-note" key={item.column}>
-                              {item.reason}
-                              {item.outlier_count > 0
-                                ? ` ${item.outlier_count} outliers detected.`
-                                : ''}
-                            </small>
-                          ))}
-                      </div>
-
-                      <label className="cleaning-field">
-                        <span>Missing values</span>
-                        <select
-                          value={cleaningMissing[column]?.strategy || 'none'}
-                          onChange={(event) =>
-                            updateCleaningMissing(column, 'strategy', event.target.value)
-                          }
-                          disabled={cleaningLoading}
-                        >
-                          <option value="none">No change</option>
-                          <option value="mean" disabled={!summary.numeric_columns.includes(column)}>Fill with mean</option>
-                          <option value="median" disabled={!summary.numeric_columns.includes(column)}>Fill with median</option>
-                          <option value="mode">Fill with mode</option>
-                          <option value="constant">Custom value</option>
-                          <option value="drop_rows">Drop rows with missing values</option>
-                        </select>
-                      </label>
-
-                      <label className="cleaning-field">
-                        <span>Convert data type</span>
-                        <select
-                          value={cleaningTypes[column] || 'none'}
-                          onChange={(event) => updateCleaningType(column, event.target.value)}
-                          disabled={cleaningLoading}
-                        >
-                          <option value="none">Keep current type</option>
-                          <option value="string">Text</option>
-                          <option value="integer">Integer</option>
-                          <option value="float">Decimal number</option>
-                          <option value="datetime">Date / time</option>
-                          <option value="boolean">Boolean (true / false)</option>
-                        </select>
-                      </label>
-
-                      <label className="cleaning-field">
-                        <span>Outlier handling</span>
-                        <select
-                          value={cleaningOutliers[column] || 'none'}
-                          onChange={(event) =>
-                            updateCleaningOutlier(column, event.target.value)
-                          }
-                          disabled={
-                            cleaningLoading ||
-                            !summary.numeric_columns.includes(column)
-                          }
-                        >
-                          <option value="none">Keep outliers</option>
-                          <option value="cap">Cap extreme values (IQR)</option>
-                          <option value="remove_rows">Remove affected rows</option>
-                        </select>
-                      </label>
-
-                      <label className="cleaning-remove-column-option">
-                        <input
-                          type="checkbox"
-                          checked={cleaningDropColumns.includes(column)}
-                          onChange={(event) =>
-                            updateCleaningDropColumn(column, event.target.checked)
-                          }
-                          disabled={cleaningLoading}
-                        />
-                        <span>Remove column</span>
-                      </label>
-
-                      {cleaningMissing[column]?.strategy === 'constant' && (
-                        <label className="cleaning-field cleaning-constant-field">
-                          <span>Replacement value</span>
-                          <input
-                            type="text"
-                            value={cleaningMissing[column]?.value ?? ''}
-                            placeholder="Enter replacement value"
-                            onChange={(event) =>
-                              updateCleaningMissing(column, 'value', event.target.value)
-                            }
-                            disabled={cleaningLoading}
-                          />
-                        </label>
-                      )}
-                    </div>
-                  ))}
-                </div>
-
-                <label className="cleaning-duplicate-option">
-                  <input
-                    type="checkbox"
-                    checked={cleaningDropDuplicates}
-                    onChange={(event) => {
-                      setCleaningDropDuplicates(event.target.checked)
-                      setCleaningPreview(null)
-                      setCleaningError('')
-                    }}
-                    disabled={cleaningLoading}
-                  />
-                  <span>
-                    <strong>Remove duplicate rows</strong>
-                    <small>Keep the first occurrence of each duplicate row.</small>
-                  </span>
-                </label>
-
-                {cleaningError && (
-                  <div className="ml-message ml-error" role="alert">
-                    <AlertCircle size={17} />
-                    <span>{cleaningError}</span>
-                  </div>
-                )}
-
-                <div className="cleaning-actions">
-                  <button
-                    className="secondary-button cleaning-preview-button"
-                    onClick={handleCleaningPreview}
-                    disabled={cleaningLoading}
-                  >
-                    {cleaningLoading
-                      ? <LoaderCircle className="spin" size={16} />
-                      : <BarChart3 size={16} />}
-                    {cleaningLoading ? 'Processing...' : 'Preview changes'}
-                  </button>
-
-                  <button
-                    className="primary-button"
-                    onClick={handleApplyCleaning}
-                    disabled={cleaningLoading || !cleaningPreview}
-                  >
-                    {cleaningLoading
-                      ? <LoaderCircle className="spin" size={16} />
-                      : <CheckCircle2 size={16} />}
-                    Apply and create cleaned copy
-                  </button>
-                </div>
-
-                {cleaningPreview && (
-                  <div className="cleaning-preview-panel">
-                    <div className="cleaning-preview-heading">
-                      <div>
-                        <h4>Cleaning preview</h4>
-                        <p>Review the estimated changes before applying them.</p>
-                      </div>
-                      <span className="chart-badge">PREVIEW</span>
-                    </div>
-
-                    <div className="cleaning-metrics">
-                      <div>
-                        <span>Rows</span>
-                        <strong>{cleaningPreview.before?.rows ?? 0} → {cleaningPreview.after?.rows ?? 0}</strong>
-                      </div>
-                      <div>
-                        <span>Missing values</span>
-                        <strong>{cleaningPreview.before?.missing_values ?? 0} → {cleaningPreview.after?.missing_values ?? 0}</strong>
-                      </div>
-                      <div>
-                        <span>Duplicate rows</span>
-                        <strong>{cleaningPreview.before?.duplicate_rows ?? 0} → {cleaningPreview.after?.duplicate_rows ?? 0}</strong>
-                      </div>
-                      <div>
-                        <span>Outlier values</span>
-                        <strong>{cleaningPreview.before?.outlier_values ?? 0} → {cleaningPreview.after?.outlier_values ?? 0}</strong>
-                      </div>
-                    </div>
-
-                    {cleaningPreview.preview?.rows?.length > 0 && (
-                      <div className="cleaning-table-wrap">
-                        <table className="cleaning-table">
-                          <thead>
-                            <tr>
-                              {cleaningPreview.preview.columns.map((column) => (
-                                <th key={column}>{column}</th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {cleaningPreview.preview.rows.map((row, index) => (
-                              <tr key={index}>
-                                {cleaningPreview.preview.columns.map((column) => (
-                                  <td key={column}>
-                                    {row[column] === null || row[column] === ''
-                                      ? '—'
-                                      : String(row[column])}
-                                  </td>
-                                ))}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {cleaningResult && dataset.dataset_id === cleaningResult.dataset_id && (
-                  <div className="cleaning-result-panel">
-                    <div>
-                      <CheckCircle2 size={19} />
-                      <div>
-                        <strong>Cleaned dataset created successfully</strong>
-                        <span>{cleaningResult.filename} · {cleaningResult.rows} rows · {cleaningResult.columns} columns</span>
-                      </div>
-                    </div>
-                    <a
-                      className="primary-button cleaning-download-button"
-                      href={API_BASE + cleaningResult.download_url}
-                      download
-                    >
-                      <Download size={16} />
-                      Download cleaned file
-                    </a>
-                  </div>
-                )}
-              </section>
+              <DataCleaningStudio
+                API_BASE={API_BASE}
+                dataset={dataset}
+                summary={summary}
+                cleaningSuggestions={cleaningSuggestions}
+                cleaningSuggestionsLoading={cleaningSuggestionsLoading}
+                cleaningLoading={cleaningLoading}
+                cleaningMissing={cleaningMissing}
+                cleaningTypes={cleaningTypes}
+                cleaningOutliers={cleaningOutliers}
+                cleaningDropColumns={cleaningDropColumns}
+                cleaningDropDuplicates={cleaningDropDuplicates}
+                cleaningError={cleaningError}
+                cleaningPreview={cleaningPreview}
+                cleaningResult={cleaningResult}
+                applyCleaningSuggestions={applyCleaningSuggestions}
+                updateCleaningMissing={updateCleaningMissing}
+                updateCleaningType={updateCleaningType}
+                updateCleaningOutlier={updateCleaningOutlier}
+                updateCleaningDropColumn={updateCleaningDropColumn}
+                setCleaningDropDuplicates={setCleaningDropDuplicates}
+                setCleaningPreview={setCleaningPreview}
+                setCleaningError={setCleaningError}
+                handleCleaningPreview={handleCleaningPreview}
+                handleApplyCleaning={handleApplyCleaning}
+              />
               <section className="content-card ml-studio-card">
                 <div className="card-heading">
                   <div>
@@ -1256,6 +1146,7 @@ function App() {
                   </button>
                 </div>
 
+                <MLTrainingRecommendation edaReport={edaReport} targetColumn={targetColumn} trainingTask={trainingTask} />
                 {trainingError && (
                   <div className="ml-message ml-error" role="alert">
                     <AlertCircle size={17} />
@@ -1323,6 +1214,7 @@ function App() {
                       </div>
                     )}
 
+                    <MLMetricGuide modelResult={modelResult} />
                     <details className="ml-advanced-metrics">
                       <summary>View technical metrics</summary>
                       <div className="ml-metrics-grid">
@@ -1352,137 +1244,16 @@ function App() {
                       </div>
                     )}
 
-                    <div className="ml-prediction-panel">
-                      <div className="ml-prediction-heading">
-                        <div>
-                          <h4>Make a prediction</h4>
-                          <p>Enter the details below for one new record. INSIGHT-AI will estimate {modelResult.target_column}.</p>
-                        </div>
-                        <Send size={18} />
-                      </div>
-
-                      {modelResult.feature_columns.length > 0 ? (
-                        <>
-                        <div className="ml-prediction-progress">
-                          <div className="ml-prediction-progress-copy">
-                            <span>Input completion</span>
-                            <strong>
-                              {modelResult.feature_columns.filter(
-                                (column) => String(predictionValues[column] ?? '').trim() !== '',
-                              ).length}
-                              {' / '}
-                              {modelResult.feature_columns.length} fields filled
-                            </strong>
-                          </div>
-                          <div
-                            className="ml-prediction-progress-track"
-                            role="progressbar"
-                            aria-label="Prediction input completion"
-                            aria-valuemin={0}
-                            aria-valuemax={modelResult.feature_columns.length}
-                            aria-valuenow={modelResult.feature_columns.filter(
-                              (column) => String(predictionValues[column] ?? '').trim() !== '',
-                            ).length}
-                          >
-                            <div
-                              className="ml-prediction-progress-fill"
-                              style={{
-                                width: `${(modelResult.feature_columns.filter(
-                                  (column) => String(predictionValues[column] ?? '').trim() !== '',
-                                ).length / modelResult.feature_columns.length) * 100}%`,
-                              }}
-                            />
-                          </div>
-                          <small>Fields left blank will be sent as missing values.</small>
-                        </div>
-                        <div className="ml-prediction-fields">
-                          {modelResult.feature_columns.map((column) => (
-                            <label className="ml-field" key={column}>
-                              <span>{column}</span>
-                              <small className="ml-field-help">
-                                {summary.numeric_columns.includes(column) ? 'Number' : 'Text'}
-                                {' · Optional'}
-                              </small>
-                              <input
-                                type={summary.numeric_columns.includes(column) ? 'number' : 'text'}
-                                step={summary.numeric_columns.includes(column) ? 'any' : undefined}
-                                value={predictionValues[column] ?? ''}
-                                onChange={(event) => {
-                                  setPredictionValues((current) => ({
-                                    ...current,
-                                    [column]: event.target.value,
-                                  }))
-                                  setPredictionResult(null)
-                                }}
-                                placeholder={`Enter ${column}`}
-                                disabled={predicting}
-                              />
-                            </label>
-                          ))}
-                        </div>
-                      </>
-                      ) : (
-                        <p className="ml-empty">This model has no available feature fields.</p>
-                      )}
-
-                      {predictionError && (
-                        <div className="ml-message ml-error" role="alert">
-                          <AlertCircle size={17} />
-                          <span>{predictionError}</span>
-                        </div>
-                      )}
-
-                      <button
-                        className="primary-button ml-predict-button"
-                        onClick={handlePredict}
-                        disabled={predicting || modelResult.feature_columns.length === 0}
-                      >
-                        {predicting
-                          ? <LoaderCircle className="spin" size={17} />
-                          : <Sparkles size={17} />}
-                        {predicting ? 'Generating prediction...' : 'Generate prediction'}
-                      </button>
-
-                      {predictionResult && (
-                        <div className="ml-prediction-result" role="status">
-                          <div className="ml-prediction-result-heading">
-                            <span><CheckCircle2 size={16} /> Prediction generated</span>
-                            <small>
-                              {predictionResult.task === 'classification' ? 'Classification' : 'Regression'}
-                              {' · Target: '}
-                              {predictionResult.target_column || modelResult.target_column}
-                            </small>
-                          </div>
-
-                          <strong>
-                            {typeof predictionResult.predictions?.[0] === 'number'
-                              ? predictionResult.predictions[0].toLocaleString(undefined, { maximumFractionDigits: 4 })
-                              : String(predictionResult.predictions?.[0] ?? 'No result')}
-                          </strong>
-
-                          <small>
-                            {predictionResult.count ?? predictionResult.predictions?.length ?? 0}{' '}
-                            {(predictionResult.count ?? predictionResult.predictions?.length ?? 0) === 1
-                              ? 'prediction generated'
-                              : 'predictions generated'}
-                          </small>
-
-                          {Object.keys(predictionResult.input || {}).length > 0 && (
-                            <div className="ml-prediction-inputs">
-                              <span>Input values used</span>
-                              <dl>
-                                {Object.entries(predictionResult.input).map(([column, value]) => (
-                                  <div className="ml-prediction-input" key={column}>
-                                    <dt>{column}</dt>
-                                    <dd>{value === null || value === '' ? 'Not provided' : String(value)}</dd>
-                                  </div>
-                                ))}
-                              </dl>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
+                                        <MLPredictionPanel
+                      modelResult={modelResult}
+                      summary={summary}
+                      predictionValues={predictionValues}
+                      setPredictionValues={setPredictionValues}
+                      predicting={predicting}
+                      predictionError={predictionError}
+                      predictionResult={predictionResult}
+                      handlePredict={handlePredict}
+                    />
                   </div>
                 )}
               </section>
@@ -1726,18 +1497,9 @@ function App() {
                         <span><strong>{distribution.excluded_count.toLocaleString()}</strong> non-finite</span>
                       </div>
                       <div className="chart-container">
-                        <ResponsiveContainer width="100%" height="100%">
-                          <BarChart data={chartData} margin={{ top: 12, right: 8, left: -18, bottom: 0 }}>
-                            <CartesianGrid stroke="#263343" strokeDasharray="3 5" vertical={false} />
-                            <XAxis dataKey="name" tick={{ fill: '#8291a5', fontSize: 10 }} axisLine={false} tickLine={false} interval="preserveStartEnd" />
-                            <YAxis allowDecimals={false} tick={{ fill: '#8291a5', fontSize: 11 }} axisLine={false} tickLine={false} />
-                            <Tooltip
-                              contentStyle={{ background: '#111d2b', border: '1px solid #2b3b4e', borderRadius: 10, color: '#f0f5fb' }}
-                              cursor={{ fill: 'rgba(45, 212, 191, 0.07)' }}
-                            />
-                            <Bar dataKey="count" name="Records" fill="#36cdb5" radius={[5, 5, 0, 0]} maxBarSize={42} />
-                          </BarChart>
-                        </ResponsiveContainer>
+                        <Suspense fallback={<div className="empty-chart">Loading chart...</div>}>
+                          <DistributionChart data={chartData} />
+                        </Suspense>
                       </div>
                     </>
                   ) : (

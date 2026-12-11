@@ -6,6 +6,8 @@ from uuid import UUID, uuid4
 
 import pandas as pd
 
+from backend.app.database import database_connection
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 UPLOAD_DIR = PROJECT_ROOT / "data" / "uploads"
@@ -23,12 +25,82 @@ def _read_dataframe(content: bytes, extension: str) -> pd.DataFrame:
     return pd.read_excel(BytesIO(content), engine="openpyxl")
 
 
-def save_dataset(filename: str, content: bytes) -> dict:
+def _persist_dataset(
+    filename: str,
+    content: bytes,
+    dataframe: pd.DataFrame,
+    owner_id: str,
+) -> dict:
+    if not isinstance(owner_id, str) or not owner_id.strip():
+        raise ValueError("A valid dataset owner is required.")
+
+    extension = Path(filename).suffix.lower()
+    if extension not in ALLOWED_EXTENSIONS:
+        raise ValueError("Only CSV and XLSX files are supported.")
+
+    if not content:
+        raise ValueError("The uploaded file is empty.")
+
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise ValueError("File size exceeds the 20 MB upload limit.")
+
+    if dataframe.empty or len(dataframe.columns) == 0:
+        raise ValueError("The dataset contains no usable rows or columns.")
+
+    dataset_id = str(uuid4())
+    stored_filename = f"{dataset_id}{extension}"
+    destination = UPLOAD_DIR / stored_filename
+    temporary = UPLOAD_DIR / f".{stored_filename}.tmp"
+
+    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    destination_created = False
+
+    try:
+        temporary.write_bytes(content)
+        os.replace(temporary, destination)
+        destination_created = True
+
+        with database_connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO datasets (
+                    id, owner_id, original_filename, storage_key,
+                    file_type, size_bytes, row_count, column_count
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    dataset_id,
+                    owner_id,
+                    Path(filename).name,
+                    stored_filename,
+                    extension.lstrip("."),
+                    len(content),
+                    int(dataframe.shape[0]),
+                    int(dataframe.shape[1]),
+                ),
+            )
+    except Exception:
+        if destination_created:
+            destination.unlink(missing_ok=True)
+        raise
+    finally:
+        temporary.unlink(missing_ok=True)
+
+    return {
+        "dataset_id": dataset_id,
+        "filename": Path(filename).name,
+        "rows": int(dataframe.shape[0]),
+        "columns": int(dataframe.shape[1]),
+        "column_names": [str(column) for column in dataframe.columns],
+    }
+
+
+def save_dataset(filename: str, content: bytes, owner_id: str) -> dict:
     if not filename:
         raise ValueError("A filename is required.")
 
     extension = Path(filename).suffix.lower()
-
     if extension not in ALLOWED_EXTENSIONS:
         raise ValueError("Only CSV and XLSX files are supported.")
 
@@ -43,45 +115,81 @@ def save_dataset(filename: str, content: bytes) -> dict:
     except Exception as exc:
         raise ValueError(f"Could not read the dataset: {exc}") from exc
 
-    if dataframe.empty or len(dataframe.columns) == 0:
-        raise ValueError("The dataset contains no usable rows or columns.")
-
-    dataset_id = str(uuid4())
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    destination = UPLOAD_DIR / f"{dataset_id}{extension}"
-    temporary = UPLOAD_DIR / f".{dataset_id}{extension}.tmp"
-
-    try:
-        temporary.write_bytes(content)
-        os.replace(temporary, destination)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-    return {
-        "dataset_id": dataset_id,
-        "filename": Path(filename).name,
-        "rows": int(dataframe.shape[0]),
-        "columns": int(dataframe.shape[1]),
-        "column_names": [str(column) for column in dataframe.columns],
-    }
+    return _persist_dataset(filename, content, dataframe, owner_id)
 
 
-def get_dataset_path(dataset_id: str) -> Path:
+def save_dataframe(
+    filename: str,
+    dataframe: pd.DataFrame,
+    owner_id: str,
+) -> dict:
+    """Save a generated dataframe as a new dataset owned by the same user."""
+    if not filename:
+        raise ValueError("A filename is required.")
+
+    extension = Path(filename).suffix.lower()
+
+    if extension == ".csv":
+        content = dataframe.to_csv(index=False).encode("utf-8-sig")
+    elif extension == ".xlsx":
+        buffer = BytesIO()
+        with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+            dataframe.to_excel(writer, index=False)
+        content = buffer.getvalue()
+    else:
+        raise ValueError("Only CSV and XLSX files are supported.")
+
+    result = _persist_dataset(filename, content, dataframe, owner_id)
+    result["download_url"] = f"/datasets/{result['dataset_id']}/download"
+    return result
+
+
+def get_dataset_path(dataset_id: str, owner_id: str) -> Path:
     try:
         safe_id = str(UUID(dataset_id))
-    except ValueError as exc:
+    except (ValueError, TypeError, AttributeError) as exc:
         raise ValueError("Invalid dataset ID.") from exc
 
-    for extension in ALLOWED_EXTENSIONS:
-        path = UPLOAD_DIR / f"{safe_id}{extension}"
-        if path.is_file():
-            return path
+    if not isinstance(owner_id, str) or not owner_id.strip():
+        raise ValueError("A valid dataset owner is required.")
 
-    raise FileNotFoundError("Dataset not found.")
+    with database_connection() as connection:
+        record = connection.execute(
+            """
+            SELECT storage_key
+            FROM datasets
+            WHERE id = ? AND owner_id = ?
+            """,
+            (safe_id, owner_id),
+        ).fetchone()
+
+    if record is None:
+        raise FileNotFoundError("Dataset not found.")
+
+    storage_key = record["storage_key"]
+
+    if (
+        not isinstance(storage_key, str)
+        or Path(storage_key).name != storage_key
+        or Path(storage_key).suffix.lower() not in ALLOWED_EXTENSIONS
+    ):
+        raise FileNotFoundError("Dataset storage record is invalid.")
+
+    path = UPLOAD_DIR / storage_key
+
+    try:
+        path.resolve().relative_to(UPLOAD_DIR.resolve())
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise FileNotFoundError("Dataset storage record is invalid.") from exc
+
+    if not path.is_file():
+        raise FileNotFoundError("Dataset file not found.")
+
+    return path
 
 
-def load_dataset(dataset_id: str) -> pd.DataFrame:
-    path = get_dataset_path(dataset_id)
+def load_dataset(dataset_id: str, owner_id: str) -> pd.DataFrame:
+    path = get_dataset_path(dataset_id, owner_id)
 
     try:
         return _read_dataframe(path.read_bytes(), path.suffix.lower())
@@ -91,10 +199,11 @@ def load_dataset(dataset_id: str) -> pd.DataFrame:
 
 def get_preview(
     dataset_id: str,
+    owner_id: str,
     limit: int = 10,
     offset: int = 0,
 ) -> dict:
-    dataframe = load_dataset(dataset_id)
+    dataframe = load_dataset(dataset_id, owner_id)
     preview_dataframe = dataframe.iloc[offset:offset + limit]
 
     return {
@@ -114,11 +223,11 @@ def get_preview(
 
 
 
-def get_eda_report(dataset_id: str) -> dict:
+def get_eda_report(dataset_id: str, owner_id: str) -> dict:
     """Generate descriptive statistics and automated dataset insights."""
     import math
 
-    dataframe = load_dataset(dataset_id)
+    dataframe = load_dataset(dataset_id, owner_id)
     row_count, column_count = dataframe.shape
 
     total_cells = row_count * column_count
@@ -398,8 +507,8 @@ def get_eda_report(dataset_id: str) -> dict:
     }
 
 
-def get_summary(dataset_id: str) -> dict:
-    dataframe = load_dataset(dataset_id)
+def get_summary(dataset_id: str, owner_id: str) -> dict:
+    dataframe = load_dataset(dataset_id, owner_id)
 
     missing_values = {
         str(column): int(count)
@@ -422,6 +531,7 @@ def get_summary(dataset_id: str) -> dict:
 
 def get_column_distribution(
     dataset_id: str,
+    owner_id: str,
     column: str,
     bins: int = 10,
 ) -> dict:
@@ -432,7 +542,7 @@ def get_column_distribution(
     if not 5 <= bins <= 50:
         raise ValueError("Histogram bins must be between 5 and 50.")
 
-    dataframe = load_dataset(dataset_id)
+    dataframe = load_dataset(dataset_id, owner_id)
 
     if column not in dataframe.columns:
         raise ValueError("The selected column does not exist.")

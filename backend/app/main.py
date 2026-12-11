@@ -1,9 +1,23 @@
-﻿from pathlib import Path
+﻿import hmac
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
+
+from backend.app.database import initialize_database
+from backend.app.services.auth_service import (
+    DEFAULT_SESSION_DURATION,
+    authenticate_user,
+    create_session,
+    create_user,
+    get_session_user,
+    revoke_session,
+    verify_csrf_token,
+)
 
 from backend.app.services.dataset_service import (
     MAX_UPLOAD_BYTES,
@@ -20,6 +34,11 @@ from backend.app.services.cleaning_service import (
     preview_cleaning,
 )
 from backend.app.services.ml_service import predict_model, train_model
+
+
+class AuthRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
+    password: str = Field(min_length=1, max_length=128)
 
 
 class TrainingRequest(BaseModel):
@@ -55,11 +74,192 @@ class CleaningRequest(BaseModel):
     drop_columns: list[str] = Field(default_factory=list)
 
 
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    initialize_database()
+    yield
+
+
+COOKIE_SECURE = os.environ.get(
+    "INSIGHT_AI_COOKIE_SECURE",
+    "false",
+).strip().lower() in {"1", "true", "yes"}
+
+SESSION_COOKIE_NAME = "insight_session"
+CSRF_COOKIE_NAME = "insight_csrf"
+
+
 app = FastAPI(
     title="INSIGHT AI",
     description="Intelligent Data Analysis and Prediction Platform",
     version="0.1.0",
+    lifespan=lifespan,
 )
+
+
+def _set_auth_cookies(response: Response, session: dict) -> None:
+    max_age = int(DEFAULT_SESSION_DURATION.total_seconds())
+
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=session["token"],
+        max_age=max_age,
+        httponly=True,
+        secure=COOKIE_SECURE,
+        samesite="lax",
+        path="/",
+    )
+
+    response.set_cookie(
+        key=CSRF_COOKIE_NAME,
+        value=session["csrf_token"],
+        max_age=max_age,
+        httponly=False,
+        secure=COOKIE_SECURE,
+        samesite="lax",
+        path="/",
+    )
+
+    response.headers["Cache-Control"] = "no-store"
+
+
+def _clear_auth_cookies(response: Response) -> None:
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        secure=COOKIE_SECURE,
+        httponly=True,
+        samesite="lax",
+    )
+    response.delete_cookie(
+        key=CSRF_COOKIE_NAME,
+        path="/",
+        secure=COOKIE_SECURE,
+        httponly=False,
+        samesite="lax",
+    )
+    response.headers["Cache-Control"] = "no-store"
+
+
+def get_current_user(request: Request) -> dict:
+    session_token = request.cookies.get(SESSION_COOKIE_NAME)
+
+    if not session_token:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required.",
+        )
+
+    user = get_session_user(session_token)
+
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired session.",
+        )
+
+    return user
+
+
+def _require_csrf(request: Request, user: dict) -> None:
+    csrf_cookie = request.cookies.get(CSRF_COOKIE_NAME)
+    csrf_header = request.headers.get("X-CSRF-Token")
+
+    if (
+        not csrf_cookie
+        or not csrf_header
+        or not hmac.compare_digest(csrf_cookie, csrf_header)
+        or not verify_csrf_token(user["session_id"], csrf_header)
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="CSRF validation failed.",
+        )
+
+
+@app.post("/auth/register", status_code=201)
+def register(
+    request: AuthRequest,
+    response: Response,
+):
+    try:
+        user = create_user(
+            email=request.email,
+            password=request.password,
+        )
+    except ValueError as exc:
+        message = str(exc)
+        status_code = (
+            409
+            if "already" in message.lower()
+            or "exist" in message.lower()
+            else 400
+        )
+        raise HTTPException(
+            status_code=status_code,
+            detail=message,
+        ) from exc
+
+    session = create_session(user["id"])
+    _set_auth_cookies(response, session)
+
+    return {"user": user}
+
+
+@app.post("/auth/login")
+def login(
+    request: AuthRequest,
+    response: Response,
+):
+    try:
+        user = authenticate_user(
+            email=request.email,
+            password=request.password,
+        )
+    except ValueError:
+        user = None
+
+    if user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid email or password.",
+        )
+
+    session = create_session(user["id"])
+    _set_auth_cookies(response, session)
+
+    return {"user": user}
+
+
+@app.get("/auth/me")
+def current_user(user: dict = Depends(get_current_user)):
+    return {
+        "user": {
+            key: value
+            for key, value in user.items()
+            if key != "session_id"
+        }
+    }
+
+
+@app.post("/auth/logout", status_code=204)
+def logout(
+    request: Request,
+    user: dict = Depends(get_current_user),
+):
+    _require_csrf(request, user)
+
+    session_token = request.cookies.get(SESSION_COOKIE_NAME)
+
+    if not session_token or not revoke_session(session_token):
+        raise HTTPException(
+            status_code=401,
+            detail="Session could not be revoked.",
+        )
+
+    response = Response(status_code=204)
+    _clear_auth_cookies(response)
+    return response
 
 
 @app.get("/health")
@@ -72,11 +272,20 @@ def health_check():
 
 
 @app.post("/datasets/upload")
-async def upload_dataset(file: UploadFile = File(...)):
+async def upload_dataset(
+    http_request: Request,
+    file: UploadFile = File(...),
+    user: dict = Depends(get_current_user),
+):
+    _require_csrf(http_request, user)
     content = await file.read(MAX_UPLOAD_BYTES + 1)
 
     try:
-        return save_dataset(file.filename or "", content)
+        return save_dataset(
+            file.filename or "",
+            content,
+            owner_id=user["id"],
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
@@ -88,9 +297,15 @@ def preview_dataset(
     dataset_id: str,
     limit: int = Query(default=10, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    user: dict = Depends(get_current_user),
 ):
     try:
-        return get_preview(dataset_id, limit, offset)
+        return get_preview(
+            dataset_id=dataset_id,
+            owner_id=user["id"],
+            limit=limit,
+            offset=offset,
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -102,9 +317,15 @@ def dataset_column_distribution(
     dataset_id: str,
     column: str = Query(..., min_length=1),
     bins: int = Query(default=10, ge=5, le=50),
+    user: dict = Depends(get_current_user),
 ):
     try:
-        return get_column_distribution(dataset_id, column, bins)
+        return get_column_distribution(
+            dataset_id=dataset_id,
+            owner_id=user["id"],
+            column=column,
+            bins=bins,
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -112,9 +333,12 @@ def dataset_column_distribution(
 
 
 @app.get("/datasets/{dataset_id}/summary")
-def summarize_dataset(dataset_id: str):
+def summarize_dataset(
+    dataset_id: str,
+    user: dict = Depends(get_current_user),
+):
     try:
-        return get_summary(dataset_id)
+        return get_summary(dataset_id, owner_id=user["id"])
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -122,9 +346,12 @@ def summarize_dataset(dataset_id: str):
 
 
 @app.get("/datasets/{dataset_id}/eda")
-def analyze_dataset(dataset_id: str):
+def analyze_dataset(
+    dataset_id: str,
+    user: dict = Depends(get_current_user),
+):
     try:
-        return get_eda_report(dataset_id)
+        return get_eda_report(dataset_id, owner_id=user["id"])
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -132,9 +359,15 @@ def analyze_dataset(dataset_id: str):
 
 
 @app.get("/datasets/{dataset_id}/clean/suggestions")
-def cleaning_suggestions(dataset_id: str):
+def cleaning_suggestions(
+    dataset_id: str,
+    user: dict = Depends(get_current_user),
+):
     try:
-        return get_cleaning_suggestions(dataset_id)
+        return get_cleaning_suggestions(
+            dataset_id,
+            owner_id=user["id"],
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -143,13 +376,18 @@ def cleaning_suggestions(dataset_id: str):
 
 @app.post("/datasets/{dataset_id}/clean/preview")
 def preview_dataset_cleaning(
+    http_request: Request,
     dataset_id: str,
     request: CleaningRequest,
+    user: dict = Depends(get_current_user),
 ):
+    _require_csrf(http_request, user)
+
     try:
         return preview_cleaning(
             dataset_id,
             request.model_dump(),
+            owner_id=user["id"],
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -159,13 +397,18 @@ def preview_dataset_cleaning(
 
 @app.post("/datasets/{dataset_id}/clean")
 def apply_dataset_cleaning(
+    http_request: Request,
     dataset_id: str,
     request: CleaningRequest,
+    user: dict = Depends(get_current_user),
 ):
+    _require_csrf(http_request, user)
+
     try:
         return clean_dataset(
             dataset_id,
             request.model_dump(),
+            owner_id=user["id"],
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -174,9 +417,15 @@ def apply_dataset_cleaning(
 
 
 @app.get("/datasets/{dataset_id}/download")
-def download_dataset(dataset_id: str):
+def download_dataset(
+    dataset_id: str,
+    user: dict = Depends(get_current_user),
+):
     try:
-        path = get_download_path(dataset_id)
+        path = get_download_path(
+            dataset_id,
+            owner_id=user["id"],
+        )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -195,11 +444,19 @@ def download_dataset(dataset_id: str):
 
 
 @app.post("/datasets/{dataset_id}/train")
-def train_dataset_model(dataset_id: str, request: TrainingRequest):
+def train_dataset_model(
+    http_request: Request,
+    dataset_id: str,
+    request: TrainingRequest,
+    user: dict = Depends(get_current_user),
+):
+    _require_csrf(http_request, user)
+
     try:
         return train_model(
             dataset_id=dataset_id,
             target_column=request.target_column,
+            owner_id=user["id"],
             task=request.task,
         )
     except FileNotFoundError as exc:
@@ -209,11 +466,19 @@ def train_dataset_model(dataset_id: str, request: TrainingRequest):
 
 
 @app.post("/models/{model_id}/predict")
-def predict_with_model(model_id: str, request: PredictionRequest):
+def predict_with_model(
+    http_request: Request,
+    model_id: str,
+    request: PredictionRequest,
+    user: dict = Depends(get_current_user),
+):
+    _require_csrf(http_request, user)
+
     try:
         return predict_model(
             model_id=model_id,
             rows=request.rows,
+            owner_id=user["id"],
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
