@@ -84,7 +84,7 @@ def train_model(
             dataframe[target_column],
             errors="coerce",
         )
-        valid_rows = numeric_target.notna()
+        valid_rows = np.isfinite(numeric_target.to_numpy(dtype=float))
         dataframe = dataframe.loc[valid_rows].copy()
         y = numeric_target.loc[valid_rows].astype(float)
     else:
@@ -109,6 +109,12 @@ def train_model(
             features[column] = features[column].map(
                 lambda value: str(value) if pd.notna(value) else np.nan
             )
+
+    features = features.replace([np.inf, -np.inf], np.nan)
+    features = features.dropna(axis=1, how="all")
+
+    if features.empty:
+        raise ValueError("At least one usable feature column is required.")
 
     numeric_columns = features.select_dtypes(include="number").columns.tolist()
     categorical_columns = [
@@ -442,6 +448,7 @@ def predict_model(
 
     # Ignore extra input fields and preserve the training feature order.
     features = features.loc[:, feature_columns]
+    features = features.replace([np.inf, -np.inf], np.nan)
     try:
         prediction_values = np.asarray(model.predict(features))
 

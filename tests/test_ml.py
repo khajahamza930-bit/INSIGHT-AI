@@ -527,3 +527,92 @@ def test_prediction_rejects_invalid_prediction_shapes(
         assert response.json()["detail"] == (
             "Prediction could not be generated."
         )
+
+
+def test_regression_training_filters_infinite_targets(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    dataframe = pd.DataFrame({
+        "experience": list(range(24)),
+        "salary": [
+            float("inf") if index == 2
+            else float("-inf") if index == 7
+            else 30000 + index * 2500
+            for index in range(24)
+        ],
+    })
+
+    dataset_id = _prepare_prediction_test(
+        authenticated_client, monkeypatch, tmp_path, dataframe
+    )
+
+    response = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "salary", "task": "regression"},
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["training_rows"] + result["testing_rows"] == 22
+
+
+def test_training_handles_infinite_numeric_features(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    dataframe = pd.DataFrame({
+        "sensor": [
+            float("inf") if index == 3
+            else float("-inf") if index == 8
+            else float(index)
+            for index in range(24)
+        ],
+        "salary": [30000 + index * 2500 for index in range(24)],
+    })
+
+    dataset_id = _prepare_prediction_test(
+        authenticated_client, monkeypatch, tmp_path, dataframe
+    )
+
+    response = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "salary", "task": "regression"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["task"] == "regression"
+
+
+def test_prediction_handles_infinite_numeric_features(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    dataframe = pd.DataFrame({
+        "hours": list(range(24)),
+        "passed": [0, 1] * 12,
+    })
+
+    dataset_id = _prepare_prediction_test(
+        authenticated_client, monkeypatch, tmp_path, dataframe
+    )
+
+    training = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "passed", "task": "classification"},
+    )
+    assert training.status_code == 200, training.text
+
+    model_id = training.json()["model_id"]
+
+    response = authenticated_client.post(
+        f"/models/{model_id}/predict",
+        content='{"rows":[{"hours":1e309},{"hours":-1e309}]}',
+        headers={"Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["count"] == 2
