@@ -11,6 +11,7 @@ from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import (
     accuracy_score,
+    confusion_matrix,
     f1_score,
     mean_absolute_error,
     mean_squared_error,
@@ -234,6 +235,13 @@ def train_model(
             float(test_class_counts.min()) / len(y_test) * 100
         )
 
+        class_labels = pipeline.named_steps["model"].classes_
+        matrix = confusion_matrix(
+            y_test,
+            predictions,
+            labels=class_labels,
+        ).tolist()
+
         evaluation.update({
             "baseline_name": "majority_class",
             "baseline_value": round(baseline_accuracy, 4),
@@ -249,6 +257,10 @@ def train_model(
             ],
             "minority_class_share": round(minority_class_share, 1),
             "class_imbalance_warning": minority_class_share < 10,
+            "confusion_matrix": {
+                "labels": [str(value) for value in class_labels],
+                "matrix": matrix,
+            },
         })
         classes = [str(value) for value in pipeline.named_steps["model"].classes_]
     else:

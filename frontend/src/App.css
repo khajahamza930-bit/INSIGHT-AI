@@ -2143,6 +2143,101 @@ tbody tr:hover {
 }
 
 
+/* Classification confusion matrix */
+.ml-confusion-matrix-scroll {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle, #29394b);
+  border-radius: 9px;
+}
+
+.ml-confusion-matrix-table {
+  width: 100%;
+  min-width: 340px;
+  border-collapse: collapse;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.ml-confusion-matrix-table th,
+.ml-confusion-matrix-table td {
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border-subtle, #29394b);
+  border-right: 1px solid var(--border-subtle, #29394b);
+  font-size: 12px;
+}
+
+.ml-confusion-matrix-table thead th,
+.ml-confusion-matrix-table tbody th {
+  color: var(--text-primary, #e2e8f0);
+  background: var(--surface-secondary, rgba(255, 255, 255, 0.04));
+  font-weight: 650;
+}
+
+.ml-confusion-matrix-table .ml-confusion-corner {
+  min-width: 145px;
+  text-align: left;
+  color: var(--text-muted, #94a3b8);
+  font-size: 11px;
+}
+
+.ml-confusion-matrix-table td {
+  color: var(--text-primary, #e2e8f0);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.ml-confusion-matrix-table td.ml-confusion-correct {
+  background: rgba(54, 205, 181, 0.12);
+  color: var(--accent-primary, #36cdb5);
+}
+
+.ml-confusion-matrix-table td.ml-confusion-error {
+  background: rgba(248, 113, 113, 0.09);
+  color: #fca5a5;
+}
+
+.ml-confusion-matrix-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 12px;
+  color: var(--text-muted, #94a3b8);
+  font-size: 11px;
+}
+
+.ml-confusion-matrix-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.ml-confusion-matrix-legend i {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+
+.ml-confusion-legend-correct {
+  background: var(--accent-primary, #36cdb5);
+}
+
+.ml-confusion-legend-error {
+  background: #fca5a5;
+}
+
+@media (max-width: 600px) {
+  .ml-confusion-matrix-table th,
+  .ml-confusion-matrix-table td {
+    padding: 10px 12px;
+  }
+
+  .ml-confusion-matrix-table .ml-confusion-corner {
+    min-width: 125px;
+  }
+}
+
 /* Saved dataset library */
 .dataset-library {
   display: flex;

@@ -616,3 +616,115 @@ def test_prediction_handles_infinite_numeric_features(
 
     assert response.status_code == 200, response.text
     assert response.json()["count"] == 2
+
+
+def test_classification_handles_missing_and_constant_features(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    dataframe = pd.DataFrame({
+        "age": [
+            float("nan") if index % 5 == 0 else 20 + index
+            for index in range(24)
+        ],
+        "city": [
+            None if index % 4 == 0
+            else ["Hyderabad", "Delhi"][index % 2]
+            for index in range(24)
+        ],
+        "constant_number": [7] * 24,
+        "constant_category": ["fixed"] * 24,
+        "empty_feature": [None] * 24,
+        "purchased": ["yes", "no"] * 12,
+    })
+
+    dataset_id = _prepare_prediction_test(
+        authenticated_client, monkeypatch, tmp_path, dataframe
+    )
+
+    response = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "purchased", "task": "classification"},
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["task"] == "classification"
+    assert result["training_rows"] + result["testing_rows"] == 24
+
+
+def test_regression_handles_missing_and_constant_features(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    dataframe = pd.DataFrame({
+        "experience": [
+            float("nan") if index % 6 == 0 else index
+            for index in range(24)
+        ],
+        "department": [
+            None if index % 5 == 0
+            else ["AI", "Data"][index % 2]
+            for index in range(24)
+        ],
+        "constant_number": [10] * 24,
+        "constant_category": ["fixed"] * 24,
+        "empty_feature": [None] * 24,
+        "salary": [30000 + index * 2500 for index in range(24)],
+    })
+
+    dataset_id = _prepare_prediction_test(
+        authenticated_client, monkeypatch, tmp_path, dataframe
+    )
+
+    response = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "salary", "task": "regression"},
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["task"] == "regression"
+    assert result["training_rows"] + result["testing_rows"] == 24
+def test_classification_returns_confusion_matrix(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    dataframe = pd.DataFrame({
+        "age": list(range(24)),
+        "purchased": ["yes", "no"] * 12,
+    })
+
+    dataset_id = _prepare_prediction_test(
+        authenticated_client, monkeypatch, tmp_path, dataframe
+    )
+
+    response = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "purchased", "task": "classification"},
+    )
+
+    assert response.status_code == 200, response.text
+
+    result = response.json()
+    evaluation = result["evaluation"]
+    matrix_data = evaluation["confusion_matrix"]
+
+    assert matrix_data["labels"] == ["no", "yes"]
+
+    matrix = matrix_data["matrix"]
+    assert len(matrix) == 2
+    assert all(len(row) == 2 for row in matrix)
+
+    assert sum(sum(row) for row in matrix) == result["testing_rows"]
+
+    class_counts = {
+        item["label"]: item["count"]
+        for item in evaluation["class_distribution"]
+    }
+
+    for index, label in enumerate(matrix_data["labels"]):
+        assert sum(matrix[index]) == class_counts[label]
