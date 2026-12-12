@@ -1,4 +1,4 @@
-﻿import hmac
+import hmac
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -34,7 +34,12 @@ from backend.app.services.cleaning_service import (
     get_download_path,
     preview_cleaning,
 )
-from backend.app.services.ml_service import predict_model, train_model
+from backend.app.services.ml_service import (
+    ModelArtifactError,
+    ModelPredictionError,
+    predict_model,
+    train_model,
+)
 
 
 class AuthRequest(BaseModel):
@@ -486,6 +491,16 @@ def predict_with_model(
             rows=request.rows,
             owner_id=user["id"],
         )
+    except ModelPredictionError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Prediction could not be generated.",
+        ) from exc
+    except ModelArtifactError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Saved model artifact is unavailable or invalid.",
+        ) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
