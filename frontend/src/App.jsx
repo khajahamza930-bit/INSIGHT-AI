@@ -10,6 +10,8 @@ import {
   ChevronDown,
   CircleHelp,
   Database,
+  Download,
+  FileJson,
   FileSpreadsheet,
   LayoutDashboard,
   LoaderCircle,
@@ -81,6 +83,7 @@ function App() {
   const [savedModels, setSavedModels] = useState([])
   const [savedModelsLoading, setSavedModelsLoading] = useState(false)
   const [savedModelsError, setSavedModelsError] = useState('')
+  const [modelDownloadBusy, setModelDownloadBusy] = useState('')
   const [selectedModelIds, setSelectedModelIds] = useState([])
   const [modelComparison, setModelComparison] = useState(null)
   const [comparisonLoading, setComparisonLoading] = useState(false)
@@ -712,6 +715,50 @@ function App() {
     setSelectedModelIds((current) => [...current, modelId])
     setModelComparison(null)
     setComparisonError('')
+  }
+
+  async function handleModelDownload(modelId, format) {
+    if (!modelId || modelDownloadBusy) return
+
+    const actionKey = `${modelId}:${format}`
+    setModelDownloadBusy(actionKey)
+    setSavedModelsError('')
+
+    try {
+      const endpoint = format === 'joblib' ? 'download' : 'export'
+      const response = await apiFetch(
+        `${API_BASE}/models/${encodeURIComponent(modelId)}/${endpoint}`,
+      )
+
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}))
+        throw new Error(
+          result.detail || `Could not download ${format.toUpperCase()} file.`,
+        )
+      }
+
+      const blob = await response.blob()
+      const objectUrl = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+
+      link.href = objectUrl
+      link.download =
+        format === 'joblib'
+          ? `insight-ai-model-${modelId}.joblib`
+          : `insight-ai-model-${modelId}.json`
+
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+    } catch (downloadError) {
+      setSavedModelsError(
+        downloadError.message || 'The model download failed.',
+      )
+    } finally {
+      setModelDownloadBusy('')
+    }
   }
 
   async function handleCompareModels() {
@@ -1777,6 +1824,35 @@ function App() {
                               ? new Date(model.created_at).toLocaleDateString()
                               : 'Saved model'}
                           </span>
+                        </div>
+
+                        <div className="saved-model-download-actions">
+                          <button
+                            className="model-download-button"
+                            type="button"
+                            onClick={() => handleModelDownload(model.model_id, 'joblib')}
+                            disabled={Boolean(modelDownloadBusy)}
+                          >
+                            {modelDownloadBusy === `${model.model_id}:joblib` ? (
+                              <LoaderCircle className="spin" size={14} />
+                            ) : (
+                              <Download size={14} />
+                            )}
+                            Download model
+                          </button>
+                          <button
+                            className="model-download-button"
+                            type="button"
+                            onClick={() => handleModelDownload(model.model_id, 'json')}
+                            disabled={Boolean(modelDownloadBusy)}
+                          >
+                            {modelDownloadBusy === `${model.model_id}:json` ? (
+                              <LoaderCircle className="spin" size={14} />
+                            ) : (
+                              <FileJson size={14} />
+                            )}
+                            Export JSON
+                          </button>
                         </div>
                       </article>
                     )

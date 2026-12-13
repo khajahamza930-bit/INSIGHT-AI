@@ -1077,3 +1077,108 @@ def test_feature_importance_for_supported_algorithms(
     assert any(item["feature"].startswith("numeric__age") for item in importance)
     assert any(item["feature"].startswith("categorical__city_") for item in importance)
     assert sum(percentages) <= 100.1
+
+def _train_model_for_export(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    dataframe = pd.DataFrame({
+        "hours": list(range(20)),
+        "passed": [0, 1] * 10,
+    })
+    dataset_id = _prepare_prediction_test(
+        authenticated_client,
+        monkeypatch,
+        tmp_path,
+        dataframe,
+    )
+    response = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "passed", "task": "classification"},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["model_id"]
+
+
+def test_saved_model_artifact_download(authenticated_client, monkeypatch, tmp_path):
+    model_id = _train_model_for_export(
+        authenticated_client, monkeypatch, tmp_path
+    )
+    artifact_files = list(ml_service.MODEL_DIR.glob("*.joblib"))
+    assert len(artifact_files) == 1
+
+    response = authenticated_client.get(f"/models/{model_id}/download")
+
+    assert response.status_code == 200
+    assert response.content == artifact_files[0].read_bytes()
+    assert response.headers["content-disposition"].endswith(
+        f'model-{model_id}.joblib"'
+    )
+
+
+def test_saved_model_metadata_export(authenticated_client, monkeypatch, tmp_path):
+    model_id = _train_model_for_export(
+        authenticated_client, monkeypatch, tmp_path
+    )
+
+    response = authenticated_client.get(f"/models/{model_id}/export")
+
+    assert response.status_code == 200
+    metadata = response.json()
+    assert metadata["model_id"] == model_id
+    assert metadata["task"] == "classification"
+    assert metadata["target_column"] == "passed"
+    assert metadata["artifact_format"] == "joblib"
+    assert isinstance(metadata["metrics"], dict)
+    assert response.headers["content-disposition"].endswith(
+        f'model-{model_id}.json"'
+    )
+
+
+def test_metadata_export_works_when_model_artifact_is_missing(
+    authenticated_client, monkeypatch, tmp_path
+):
+    model_id = _train_model_for_export(
+        authenticated_client, monkeypatch, tmp_path
+    )
+    artifact_files = list(ml_service.MODEL_DIR.glob("*.joblib"))
+    assert len(artifact_files) == 1
+    artifact_files[0].unlink()
+
+    metadata_response = authenticated_client.get(
+        f"/models/{model_id}/export"
+    )
+    download_response = authenticated_client.get(
+        f"/models/{model_id}/download"
+    )
+
+    assert metadata_response.status_code == 200
+    assert metadata_response.json()["model_id"] == model_id
+    assert download_response.status_code == 404
+
+
+def test_another_account_cannot_download_or_export_model(
+    authenticated_client,
+    other_authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    model_id = _train_model_for_export(
+        authenticated_client, monkeypatch, tmp_path
+    )
+
+    download_response = other_authenticated_client.get(
+        f"/models/{model_id}/download"
+    )
+    export_response = other_authenticated_client.get(
+        f"/models/{model_id}/export"
+    )
+
+    assert download_response.status_code == 404
+    assert export_response.status_code == 404
+
+
+def test_model_download_rejects_invalid_id(authenticated_client):
+    response = authenticated_client.get("/models/not-a-valid-uuid/download")
+    assert response.status_code == 400

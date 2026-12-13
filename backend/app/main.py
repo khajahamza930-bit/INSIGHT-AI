@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from backend.app.database import initialize_database
@@ -38,6 +38,8 @@ from backend.app.services.ml_service import (
     ModelArtifactError,
     ModelPredictionError,
     compare_models,
+    get_model_export,
+    get_model_metadata,
     list_models,
     predict_model,
     train_model,
@@ -492,6 +494,51 @@ def train_dataset_model(
 @app.get("/models")
 def get_saved_models(user: dict = Depends(get_current_user)):
     return {"models": list_models(owner_id=user["id"])}
+
+
+@app.get("/models/{model_id}/download")
+def download_saved_model(
+    model_id: str,
+    user: dict = Depends(get_current_user),
+):
+    try:
+        export = get_model_export(
+            owner_id=user["id"],
+            model_id=model_id,
+        )
+        return FileResponse(
+            path=export["path"],
+            media_type="application/octet-stream",
+            filename=export["filename"],
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/models/{model_id}/export")
+def export_saved_model_metadata(
+    model_id: str,
+    user: dict = Depends(get_current_user),
+):
+    try:
+        metadata = get_model_metadata(
+            owner_id=user["id"],
+            model_id=model_id,
+        )
+        return JSONResponse(
+            content=metadata,
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="model-{metadata["model_id"]}.json"'
+                )
+            },
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/models/compare")

@@ -593,6 +593,106 @@ def predict_model(
     }
 
 
+
+def get_model_metadata(owner_id: str, model_id: str) -> dict:
+    """Return saved model metadata belonging to the authenticated owner."""
+    if not isinstance(owner_id, str) or not owner_id.strip():
+        raise ValueError("A valid model owner is required.")
+
+    try:
+        normalized_id = str(UUID(model_id))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError("Invalid model ID.") from exc
+
+    with database_connection() as connection:
+        record = connection.execute(
+            """
+            SELECT
+                m.id AS model_id,
+                m.dataset_id,
+                d.original_filename AS dataset_filename,
+                m.storage_key,
+                m.algorithm,
+                m.task,
+                m.target_column,
+                m.metrics_json,
+                m.created_at
+            FROM models AS m
+            LEFT JOIN datasets AS d
+                ON d.id = m.dataset_id
+                AND d.owner_id = m.owner_id
+            WHERE m.id = ? AND m.owner_id = ?
+            """,
+            (normalized_id, owner_id),
+        ).fetchone()
+
+    if record is None:
+        raise FileNotFoundError("Trained model was not found.")
+
+    try:
+        metrics = (
+            json.loads(record["metrics_json"])
+            if record["metrics_json"]
+            else None
+        )
+    except (TypeError, ValueError):
+        metrics = None
+
+    return {
+        "model_id": record["model_id"],
+        "dataset_id": record["dataset_id"],
+        "dataset_filename": record["dataset_filename"],
+        "algorithm": record["algorithm"],
+        "task": record["task"],
+        "target_column": record["target_column"],
+        "metrics": metrics,
+        "created_at": record["created_at"],
+        "artifact_format": "joblib",
+    }
+
+
+def get_model_export(owner_id: str, model_id: str) -> dict:
+    """Resolve an owned model artifact safely for downloading."""
+    metadata = get_model_metadata(owner_id, model_id)
+
+    with database_connection() as connection:
+        record = connection.execute(
+            """
+            SELECT storage_key
+            FROM models
+            WHERE id = ? AND owner_id = ?
+            """,
+            (metadata["model_id"], owner_id),
+        ).fetchone()
+
+    if record is None:
+        raise FileNotFoundError("Trained model was not found.")
+
+    storage_key = record["storage_key"]
+    if (
+        not isinstance(storage_key, str)
+        or Path(storage_key).name != storage_key
+        or Path(storage_key).suffix.lower() != ".joblib"
+    ):
+        raise FileNotFoundError("Model storage record is invalid.")
+
+    try:
+        model_dir = MODEL_DIR.resolve()
+        artifact_path = (MODEL_DIR / storage_key).resolve()
+        artifact_path.relative_to(model_dir)
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise FileNotFoundError("Model storage record is invalid.") from exc
+
+    if not artifact_path.is_file():
+        raise FileNotFoundError("Trained model was not found.")
+
+    return {
+        "path": artifact_path,
+        "filename": f"model-{metadata['model_id']}.joblib",
+        "metadata": metadata,
+    }
+
+
 def list_models(owner_id: str) -> list[dict]:
     """Return saved model metadata belonging only to one account."""
     if not isinstance(owner_id, str) or not owner_id.strip():
