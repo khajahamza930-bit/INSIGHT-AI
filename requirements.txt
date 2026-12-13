@@ -10,3 +10,4 @@ pytest
 httpx
 openpyxl
 argon2-cffi
+psycopg[binary]>=3.2,<4

@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from argon2 import PasswordHasher
+from psycopg.errors import UniqueViolation
 from argon2.exceptions import (
     InvalidHashError,
     VerificationError,
@@ -137,9 +138,22 @@ def create_user(
                 (user_id,),
             ).fetchone()
 
-    except sqlite3.IntegrityError as exc:
-        if "users.email" in str(exc).lower() or "unique" in str(exc).lower():
-            raise ValueError("An account with this email already exists.") from exc
+    except (sqlite3.IntegrityError, UniqueViolation) as exc:
+        is_email_conflict = (
+            "users.email" in str(exc).lower()
+            or (
+                isinstance(exc, UniqueViolation)
+                and getattr(
+                    getattr(exc, "diag", None),
+                    "constraint_name",
+                    None,
+                ) == "users_email_key"
+            )
+        )
+        if is_email_conflict:
+            raise ValueError(
+                "An account with this email already exists."
+            ) from exc
         raise
 
     return _public_user(user)
@@ -182,10 +196,14 @@ def authenticate_user(
                 """
                 UPDATE users
                 SET password_hash = ?,
-                    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                    updated_at = ?
                 WHERE id = ?
                 """,
-                (replacement_hash, user["id"]),
+                (
+                    replacement_hash,
+                    _format_timestamp(_utc_now()),
+                    user["id"],
+                ),
             )
 
         return _public_user(user)
