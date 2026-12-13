@@ -1,5 +1,6 @@
 import hmac
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -7,6 +8,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
@@ -152,6 +154,33 @@ for origin in CORS_ORIGINS:
             f"Invalid INSIGHT_AI_CORS_ORIGINS entry: {origin!r}"
         )
 
+_default_allowed_hosts = "localhost,127.0.0.1,testserver"
+ALLOWED_HOSTS = [
+    host.strip().lower()
+    for host in os.environ.get(
+        "INSIGHT_AI_ALLOWED_HOSTS",
+        _default_allowed_hosts,
+    ).split(",")
+    if host.strip()
+]
+
+if not ALLOWED_HOSTS:
+    raise RuntimeError(
+        "INSIGHT_AI_ALLOWED_HOSTS must contain at least one hostname."
+    )
+
+_hostname_pattern = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+)
+
+for host in ALLOWED_HOSTS:
+    if host == "*" or not _hostname_pattern.fullmatch(host):
+        raise RuntimeError(
+            f"Invalid INSIGHT_AI_ALLOWED_HOSTS entry: {host!r}. "
+            "Use exact hostnames without schemes, paths, ports, or wildcards."
+        )
+
 SESSION_COOKIE_NAME = "insight_session"
 CSRF_COOKIE_NAME = "insight_csrf"
 
@@ -169,6 +198,11 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Accept", "Content-Type", "X-CSRF-Token"],
+)
+
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=ALLOWED_HOSTS,
 )
 
 

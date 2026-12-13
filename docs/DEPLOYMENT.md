@@ -45,6 +45,7 @@ Configure these variables in the hosting platform's environment settings:
 - INSIGHT_AI_DATA_DIR: persistent writable data directory.
 - INSIGHT_AI_DB_PATH: optional explicit database path.
 - INSIGHT_AI_CORS_ORIGINS: exact frontend origin or comma-separated origins.
+- INSIGHT_AI_ALLOWED_HOSTS: exact backend hostname(s), comma-separated; configure the public backend domain in production.
 - INSIGHT_AI_COOKIE_SECURE: true in HTTPS production.
 - INSIGHT_AI_COOKIE_SAMESITE: none for cross-site frontend/backend deployments.
 - INSIGHT_AI_MODEL_SIGNING_KEY: private signing secret of at least 32 bytes.
@@ -80,6 +81,7 @@ VITE_API_URL is embedded into the frontend build. Rebuild after changing it.
 ## 6. CORS and Authentication Cookies
 
 Set INSIGHT_AI_CORS_ORIGINS to the exact frontend origin.
+Set INSIGHT_AI_ALLOWED_HOSTS to the exact public backend hostname(s). Do not use wildcards or include schemes and ports.
 Do not use a wildcard origin with credentialed requests.
 
 For separate cross-site frontend and backend domains, use HTTPS and configure:
