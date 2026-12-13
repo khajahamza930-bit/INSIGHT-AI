@@ -56,6 +56,56 @@ def _detect_task(target: pd.Series) -> str:
     return "regression"
 
 
+def _extract_feature_importance(pipeline: Pipeline, limit: int = 15) -> list[dict]:
+    """Return normalized importance scores for transformed model features."""
+    estimator = pipeline.named_steps["model"]
+
+    if hasattr(estimator, "feature_importances_"):
+        scores = np.asarray(estimator.feature_importances_, dtype=float)
+    elif hasattr(estimator, "coef_"):
+        coefficients = np.asarray(estimator.coef_, dtype=float)
+        scores = (
+            np.abs(coefficients)
+            if coefficients.ndim == 1
+            else np.mean(np.abs(coefficients), axis=0)
+        )
+    else:
+        return []
+
+    try:
+        feature_names = (
+            pipeline.named_steps["preprocessing"].get_feature_names_out()
+        )
+    except (AttributeError, ValueError):
+        return []
+
+    if len(feature_names) != len(scores):
+        return []
+
+    scores = np.abs(scores)
+    if not np.isfinite(scores).all():
+        return []
+
+    total = float(scores.sum())
+    if total <= 0:
+        return []
+
+    ranked = sorted(
+        zip(feature_names, scores),
+        key=lambda item: float(item[1]),
+        reverse=True,
+    )[:limit]
+
+    return [
+        {
+            "feature": str(name),
+            "importance": round(float(score), 6),
+            "percentage": round(float(score) / total * 100, 2),
+        }
+        for name, score in ranked
+    ]
+
+
 def train_model(
     dataset_id: str,
     target_column: str,
@@ -240,6 +290,7 @@ def train_model(
 
     pipeline.fit(X_train, y_train)
     predictions = pipeline.predict(X_test)
+    feature_importance = _extract_feature_importance(pipeline)
 
     evaluation = {
         "sample_size": (
@@ -401,6 +452,7 @@ def train_model(
         "task": selected_task,
         "algorithm": algorithm,
         "feature_columns": features.columns.tolist(),
+        "feature_importance": feature_importance,
         "training_rows": int(len(X_train)),
         "testing_rows": int(len(X_test)),
         "metrics": metrics,

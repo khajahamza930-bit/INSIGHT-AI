@@ -2879,3 +2879,76 @@ tbody tr:hover {
     grid-template-columns: 1fr;
   }
 }
+
+
+/* Model feature importance */
+.feature-importance-panel {
+  margin-top: 20px;
+  padding: 17px;
+  border: 1px solid #29394b;
+  border-radius: 11px;
+  background: #101c2a;
+}
+
+.feature-importance-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.feature-importance-eyebrow {
+  color: #78d8c8;
+  font-size: 9px;
+  font-weight: 750;
+  letter-spacing: 0.09em;
+}
+
+.feature-importance-heading h4 {
+  margin: 7px 0 5px;
+  color: #e8f0f7;
+  font-size: 15px;
+}
+
+.feature-importance-heading p {
+  margin: 0;
+  color: #91a5b8;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.feature-importance-count {
+  flex: 0 0 auto;
+  padding: 6px 9px;
+  border: 1px solid #31534f;
+  border-radius: 7px;
+  color: #9ce5d8;
+  font-size: 10px;
+}
+
+.feature-importance-chart {
+  width: 100%;
+  height: 300px;
+  margin-top: 14px;
+}
+
+.feature-importance-note {
+  margin: 10px 0 0;
+  color: #8193a7;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+@media (max-width: 560px) {
+  .feature-importance-panel {
+    padding: 12px;
+  }
+
+  .feature-importance-chart {
+    height: 330px;
+  }
+
+  .feature-importance-heading {
+    flex-direction: column;
+  }
+}

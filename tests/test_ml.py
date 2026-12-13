@@ -1,6 +1,7 @@
 from io import BytesIO
 
 import pandas as pd
+import pytest
 
 from backend.app.services import dataset_service, ml_service
 
@@ -996,3 +997,83 @@ def test_prediction_handles_missing_feature_values(
     assert result["count"] == 1
     assert len(result["predictions"]) == 1
     assert result["predictions"][0] is not None
+
+
+
+@pytest.mark.parametrize(
+    ("task", "algorithm"),
+    [
+        ("classification", "random_forest"),
+        ("classification", "decision_tree"),
+        ("classification", "logistic_regression"),
+        ("regression", "random_forest"),
+        ("regression", "decision_tree"),
+        ("regression", "linear_regression"),
+    ],
+)
+def test_feature_importance_for_supported_algorithms(
+    authenticated_client,
+    tmp_path,
+    monkeypatch,
+    task,
+    algorithm,
+):
+    monkeypatch.setattr(ml_service, "MODEL_DIR", tmp_path / "models")
+
+    ages = list(range(40))
+    cities = ["Hyderabad", "Delhi"] * 20
+
+    if task == "classification":
+        dataframe = pd.DataFrame({
+            "age": ages,
+            "city": cities,
+            "purchased": ["yes" if age >= 20 else "no" for age in ages],
+        })
+        target_column = "purchased"
+    else:
+        dataframe = pd.DataFrame({
+            "age": ages,
+            "city": cities,
+            "salary": [
+                30000 + age * 1500 + (5000 if city == "Hyderabad" else 0)
+                for age, city in zip(ages, cities)
+            ],
+        })
+        target_column = "salary"
+
+    dataset_id = upload_dataframe(authenticated_client, dataframe)
+
+    response = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={
+            "target_column": target_column,
+            "task": task,
+            "algorithm": algorithm,
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    importance = result["feature_importance"]
+
+    assert isinstance(importance, list)
+    assert 1 <= len(importance) <= 15
+
+    percentages = []
+    scores = []
+
+    for item in importance:
+        assert set(item) == {"feature", "importance", "percentage"}
+        assert isinstance(item["feature"], str)
+        assert item["feature"]
+        assert item["importance"] >= 0
+        assert item["percentage"] >= 0
+        assert pd.notna(item["importance"])
+        assert pd.notna(item["percentage"])
+        scores.append(item["importance"])
+        percentages.append(item["percentage"])
+
+    assert scores == sorted(scores, reverse=True)
+    assert any(item["feature"].startswith("numeric__age") for item in importance)
+    assert any(item["feature"].startswith("categorical__city_") for item in importance)
+    assert sum(percentages) <= 100.1

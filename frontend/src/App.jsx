@@ -65,6 +65,7 @@ async function apiFetch(url, options = {}) {
 
 const DistributionChart = lazy(() => import('./DistributionChart.jsx'))
 const ModelComparisonCharts = lazy(() => import('./ModelComparisonCharts.jsx'))
+const FeatureImportanceChart = lazy(() => import('./FeatureImportanceChart.jsx'))
 
 function App() {
   const PREVIEW_PAGE_SIZE = 20
@@ -1969,7 +1970,15 @@ function App() {
                       </div>
                     )}
 
-                                        <MLPredictionPanel
+                                        {modelResult.feature_importance?.length > 0 && (
+                      <Suspense fallback={<div className="empty-chart">Loading feature importance...</div>}>
+                        <FeatureImportanceChart
+                          featureImportance={modelResult.feature_importance}
+                        />
+                      </Suspense>
+                    )}
+
+                    <MLPredictionPanel
                       modelResult={modelResult}
                       summary={summary}
                       predictionValues={predictionValues}
