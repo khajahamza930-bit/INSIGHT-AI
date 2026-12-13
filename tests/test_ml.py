@@ -956,3 +956,43 @@ def test_model_comparison_isolated_between_accounts(
     )
     assert response.status_code == 400
     assert "unavailable" in response.json()["detail"]
+def test_prediction_handles_missing_feature_values(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    dataframe = pd.DataFrame({
+        "experience": [
+            float("nan") if index % 6 == 0 else index
+            for index in range(30)
+        ],
+        "department": [
+            None if index % 5 == 0
+            else ["AI", "Data"][index % 2]
+            for index in range(30)
+        ],
+        "salary": [30000 + index * 1500 for index in range(30)],
+    })
+
+    dataset_id = _prepare_prediction_test(
+        authenticated_client, monkeypatch, tmp_path, dataframe
+    )
+
+    training = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "salary", "task": "regression"},
+    )
+    assert training.status_code == 200, training.text
+
+    model_id = training.json()["model_id"]
+
+    response = authenticated_client.post(
+        f"/models/{model_id}/predict",
+        json={"rows": [{"experience": None, "department": None}]},
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["count"] == 1
+    assert len(result["predictions"]) == 1
+    assert result["predictions"][0] is not None
