@@ -11,7 +11,9 @@ from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import (
     accuracy_score,
+    confusion_matrix,
     f1_score,
+    precision_recall_fscore_support,
     mean_absolute_error,
     mean_squared_error,
     r2_score,
@@ -234,6 +236,31 @@ def train_model(
             float(test_class_counts.min()) / len(y_test) * 100
         )
 
+        class_labels = pipeline.named_steps["model"].classes_
+        matrix = confusion_matrix(
+            y_test,
+            predictions,
+            labels=class_labels,
+        ).tolist()
+
+        precision, recall, class_f1, support = precision_recall_fscore_support(
+            y_test,
+            predictions,
+            labels=class_labels,
+            zero_division=0,
+        )
+        per_class_metrics = [
+            {
+                "label": str(label),
+                "precision": round(float(class_precision), 4),
+                "recall": round(float(class_recall), 4),
+                "f1_score": round(float(class_score), 4),
+                "support": int(class_support),
+            }
+            for label, class_precision, class_recall, class_score, class_support
+            in zip(class_labels, precision, recall, class_f1, support)
+        ]
+
         evaluation.update({
             "baseline_name": "majority_class",
             "baseline_value": round(baseline_accuracy, 4),
@@ -249,6 +276,11 @@ def train_model(
             ],
             "minority_class_share": round(minority_class_share, 1),
             "class_imbalance_warning": minority_class_share < 10,
+            "confusion_matrix": {
+                "labels": [str(value) for value in class_labels],
+                "matrix": matrix,
+            },
+            "per_class_metrics": per_class_metrics,
         })
         classes = [str(value) for value in pipeline.named_steps["model"].classes_]
     else:
@@ -471,3 +503,56 @@ def predict_model(
         "classes": artifact.get("classes", []),
     }
 
+
+def list_models(owner_id: str) -> list[dict]:
+    """Return saved model metadata belonging only to one account."""
+    if not isinstance(owner_id, str) or not owner_id.strip():
+        raise ValueError("A valid model owner is required.")
+
+    with database_connection() as connection:
+        records = connection.execute(
+            """
+            SELECT
+                m.id AS model_id,
+                m.dataset_id,
+                d.original_filename AS dataset_filename,
+                m.algorithm,
+                m.task,
+                m.target_column,
+                m.metrics_json,
+                m.created_at
+            FROM models AS m
+            LEFT JOIN datasets AS d
+                ON d.id = m.dataset_id
+                AND d.owner_id = m.owner_id
+            WHERE m.owner_id = ?
+            ORDER BY m.created_at DESC, m.id DESC
+            """,
+            (owner_id,),
+        ).fetchall()
+
+    models = []
+    for record in records:
+        try:
+            metrics = (
+                json.loads(record["metrics_json"])
+                if record["metrics_json"]
+                else None
+            )
+        except (TypeError, ValueError):
+            metrics = None
+
+        models.append(
+            {
+                "model_id": record["model_id"],
+                "dataset_id": record["dataset_id"],
+                "dataset_filename": record["dataset_filename"],
+                "algorithm": record["algorithm"],
+                "task": record["task"],
+                "target_column": record["target_column"],
+                "metrics": metrics,
+                "created_at": record["created_at"],
+            }
+        )
+
+    return models

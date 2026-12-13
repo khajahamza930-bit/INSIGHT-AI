@@ -616,3 +616,218 @@ def test_prediction_handles_infinite_numeric_features(
 
     assert response.status_code == 200, response.text
     assert response.json()["count"] == 2
+
+
+def test_classification_handles_missing_and_constant_features(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    dataframe = pd.DataFrame({
+        "age": [
+            float("nan") if index % 5 == 0 else 20 + index
+            for index in range(24)
+        ],
+        "city": [
+            None if index % 4 == 0
+            else ["Hyderabad", "Delhi"][index % 2]
+            for index in range(24)
+        ],
+        "constant_number": [7] * 24,
+        "constant_category": ["fixed"] * 24,
+        "empty_feature": [None] * 24,
+        "purchased": ["yes", "no"] * 12,
+    })
+
+    dataset_id = _prepare_prediction_test(
+        authenticated_client, monkeypatch, tmp_path, dataframe
+    )
+
+    response = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "purchased", "task": "classification"},
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["task"] == "classification"
+    assert result["training_rows"] + result["testing_rows"] == 24
+
+
+def test_regression_handles_missing_and_constant_features(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    dataframe = pd.DataFrame({
+        "experience": [
+            float("nan") if index % 6 == 0 else index
+            for index in range(24)
+        ],
+        "department": [
+            None if index % 5 == 0
+            else ["AI", "Data"][index % 2]
+            for index in range(24)
+        ],
+        "constant_number": [10] * 24,
+        "constant_category": ["fixed"] * 24,
+        "empty_feature": [None] * 24,
+        "salary": [30000 + index * 2500 for index in range(24)],
+    })
+
+    dataset_id = _prepare_prediction_test(
+        authenticated_client, monkeypatch, tmp_path, dataframe
+    )
+
+    response = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "salary", "task": "regression"},
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["task"] == "regression"
+    assert result["training_rows"] + result["testing_rows"] == 24
+def test_classification_returns_confusion_matrix(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    dataframe = pd.DataFrame({
+        "age": list(range(24)),
+        "purchased": ["yes", "no"] * 12,
+    })
+
+    dataset_id = _prepare_prediction_test(
+        authenticated_client, monkeypatch, tmp_path, dataframe
+    )
+
+    response = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "purchased", "task": "classification"},
+    )
+
+    assert response.status_code == 200, response.text
+
+    result = response.json()
+    evaluation = result["evaluation"]
+    matrix_data = evaluation["confusion_matrix"]
+
+    assert matrix_data["labels"] == ["no", "yes"]
+
+    matrix = matrix_data["matrix"]
+    assert len(matrix) == 2
+    assert all(len(row) == 2 for row in matrix)
+
+    assert sum(sum(row) for row in matrix) == result["testing_rows"]
+
+    class_counts = {
+        item["label"]: item["count"]
+        for item in evaluation["class_distribution"]
+    }
+
+    for index, label in enumerate(matrix_data["labels"]):
+        assert sum(matrix[index]) == class_counts[label]
+
+    per_class = evaluation["per_class_metrics"]
+    assert [item["label"] for item in per_class] == matrix_data["labels"]
+    assert len(per_class) == len(matrix_data["labels"])
+
+    for index, item in enumerate(per_class):
+        true_positives = matrix[index][index]
+        actual_count = sum(matrix[index])
+        predicted_count = sum(row[index] for row in matrix)
+
+        expected_recall = (
+            true_positives / actual_count if actual_count else 0
+        )
+        expected_precision = (
+            true_positives / predicted_count if predicted_count else 0
+        )
+
+        assert item["support"] == actual_count
+        assert item["precision"] == round(expected_precision, 4)
+        assert item["recall"] == round(expected_recall, 4)
+        assert 0 <= item["f1_score"] <= 1
+        assert 0 <= item["precision"] <= 1
+        assert 0 <= item["recall"] <= 1
+
+
+def test_model_list_requires_authentication(client):
+    response = client.get("/models")
+
+    assert response.status_code == 401
+
+
+def test_model_list_is_empty_for_new_account(authenticated_client):
+    response = authenticated_client.get("/models")
+
+    assert response.status_code == 200
+    assert response.json() == {"models": []}
+
+
+def test_model_list_returns_safe_metadata(
+    authenticated_client, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(ml_service, "MODEL_DIR", tmp_path / "models")
+
+    dataframe = pd.DataFrame(
+        {
+            "feature": list(range(30)),
+            "target": ["yes", "no"] * 15,
+        }
+    )
+    dataset_id = upload_dataframe(authenticated_client, dataframe)
+
+    training_response = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "target", "task": "classification"},
+    )
+    assert training_response.status_code == 200, training_response.text
+
+    response = authenticated_client.get("/models")
+    assert response.status_code == 200
+
+    models = response.json()["models"]
+    assert len(models) == 1
+
+    model = models[0]
+    assert model["model_id"] == training_response.json()["model_id"]
+    assert model["dataset_id"] == dataset_id
+    assert model["dataset_filename"]
+    assert model["task"] == "classification"
+    assert model["target_column"] == "target"
+    assert isinstance(model["metrics"], dict)
+
+    assert "storage_key" not in model
+    assert "path" not in model
+    assert "artifact_path" not in model
+
+
+def test_model_list_is_isolated_between_accounts(
+    authenticated_client, other_authenticated_client, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(ml_service, "MODEL_DIR", tmp_path / "models")
+
+    dataframe = pd.DataFrame(
+        {
+            "feature": list(range(30)),
+            "target": ["yes", "no"] * 15,
+        }
+    )
+    dataset_id = upload_dataframe(authenticated_client, dataframe)
+
+    training_response = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "target", "task": "classification"},
+    )
+    assert training_response.status_code == 200, training_response.text
+
+    owner_response = authenticated_client.get("/models")
+    other_response = other_authenticated_client.get("/models")
+
+    assert owner_response.status_code == 200
+    assert len(owner_response.json()["models"]) == 1
+
+    assert other_response.status_code == 200
+    assert other_response.json() == {"models": []}

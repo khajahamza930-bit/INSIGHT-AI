@@ -1,4 +1,6 @@
 function MLMetricGuide({ modelResult }) {
+  const confusionMatrix = modelResult.evaluation?.confusion_matrix;
+  const perClassMetrics = modelResult.evaluation?.per_class_metrics;
   return (
     <>
                     <section className="ml-metric-guide" aria-label="Model reliability">
@@ -158,6 +160,109 @@ function MLMetricGuide({ modelResult }) {
                       )}
                     </section>
 
+
+    {modelResult.task === 'classification' &&
+
+        Array.isArray(perClassMetrics) &&
+        perClassMetrics.length > 0 && (
+          <section
+            className="ml-metric-guide ml-per-class-metrics"
+            aria-label="Per-class classification metrics"
+          >
+            <div className="ml-metric-guide-heading">
+              <h5>Per-class performance</h5>
+              <p>
+                Precision, recall and F1-score are calculated separately
+                for each class using the held-out test data.
+              </p>
+            </div>
+
+            <div className="ml-per-class-metrics-scroll">
+              <table className="ml-per-class-metrics-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Class</th>
+                    <th scope="col">Precision</th>
+                    <th scope="col">Recall</th>
+                    <th scope="col">F1-score</th>
+                    <th scope="col">Support</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {perClassMetrics.map((item) => (
+                    <tr key={item.label}>
+                      <th scope="row">{item.label}</th>
+                      <td>{(item.precision * 100).toFixed(1)}%</td>
+                      <td>{(item.recall * 100).toFixed(1)}%</td>
+                      <td>{(item.f1_score * 100).toFixed(1)}%</td>
+                      <td>{item.support}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+
+    {modelResult.task === 'classification' &&
+      Array.isArray(confusionMatrix?.labels) &&
+      Array.isArray(confusionMatrix?.matrix) &&
+      confusionMatrix.labels.length > 0 && (
+        <section className="ml-metric-guide ml-confusion-matrix" aria-label="Confusion matrix">
+          <div className="ml-metric-guide-heading">
+            <h5>Confusion matrix</h5>
+            <p>
+              Compare actual classes with the model's predictions.
+              Rows represent actual classes; columns represent predicted classes.
+              Values on the diagonal are correct predictions. Other cells are
+              misclassifications.
+            </p>
+          </div>
+
+          <div className="ml-confusion-matrix-scroll">
+            <table className="ml-confusion-matrix-table">
+              <thead>
+                <tr>
+                  <th className="ml-confusion-corner" scope="col">
+                    Actual ↓ / Predicted →
+                  </th>
+                  {confusionMatrix.labels.map((label) => (
+                    <th scope="col" key={`predicted-${label}`}>
+                      {label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {confusionMatrix.labels.map((label, rowIndex) => (
+                  <tr key={`actual-${label}`}>
+                    <th scope="row">{label}</th>
+                    {confusionMatrix.labels.map((predictedLabel, columnIndex) => {
+                      const count = confusionMatrix.matrix[rowIndex]?.[columnIndex] ?? 0;
+                      const isCorrect = rowIndex === columnIndex;
+
+                      return (
+                        <td
+                          key={`${label}-${predictedLabel}`}
+                          className={isCorrect ? 'ml-confusion-correct' : 'ml-confusion-error'}
+                        >
+                          {count}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="ml-confusion-matrix-legend">
+            <span><i className="ml-confusion-legend-correct" /> Correct predictions</span>
+            <span><i className="ml-confusion-legend-error" /> Incorrect predictions</span>
+          </div>
+        </section>
+      )}
     </>
   )
 }

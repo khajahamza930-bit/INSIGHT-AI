@@ -2143,6 +2143,148 @@ tbody tr:hover {
 }
 
 
+/* Classification confusion matrix */
+.ml-confusion-matrix-scroll {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle, #29394b);
+  border-radius: 9px;
+}
+
+.ml-confusion-matrix-table {
+  width: 100%;
+  min-width: 340px;
+  border-collapse: collapse;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.ml-confusion-matrix-table th,
+.ml-confusion-matrix-table td {
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border-subtle, #29394b);
+  border-right: 1px solid var(--border-subtle, #29394b);
+  font-size: 12px;
+}
+
+.ml-confusion-matrix-table thead th,
+.ml-confusion-matrix-table tbody th {
+  color: var(--text-primary, #e2e8f0);
+  background: var(--surface-secondary, rgba(255, 255, 255, 0.04));
+  font-weight: 650;
+}
+
+.ml-confusion-matrix-table .ml-confusion-corner {
+  min-width: 145px;
+  text-align: left;
+  color: var(--text-muted, #94a3b8);
+  font-size: 11px;
+}
+
+.ml-confusion-matrix-table td {
+  color: var(--text-primary, #e2e8f0);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.ml-confusion-matrix-table td.ml-confusion-correct {
+  background: rgba(54, 205, 181, 0.12);
+  color: var(--accent-primary, #36cdb5);
+}
+
+.ml-confusion-matrix-table td.ml-confusion-error {
+  background: rgba(248, 113, 113, 0.09);
+  color: #fca5a5;
+}
+
+.ml-confusion-matrix-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 12px;
+  color: var(--text-muted, #94a3b8);
+  font-size: 11px;
+}
+
+.ml-confusion-matrix-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.ml-confusion-matrix-legend i {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
+
+.ml-confusion-legend-correct {
+  background: var(--accent-primary, #36cdb5);
+}
+
+.ml-confusion-legend-error {
+  background: #fca5a5;
+}
+
+@media (max-width: 600px) {
+  .ml-confusion-matrix-table th,
+  .ml-confusion-matrix-table td {
+    padding: 10px 12px;
+  }
+
+  .ml-confusion-matrix-table .ml-confusion-corner {
+    min-width: 125px;
+  }
+}
+
+/* Per-class classification metrics */
+.ml-per-class-metrics-scroll {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle, #29394b);
+  border-radius: 9px;
+}
+
+.ml-per-class-metrics-table {
+  width: 100%;
+  min-width: 520px;
+  border-collapse: collapse;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.ml-per-class-metrics-table th,
+.ml-per-class-metrics-table td {
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border-subtle, #29394b);
+  border-right: 1px solid var(--border-subtle, #29394b);
+  font-size: 12px;
+}
+
+.ml-per-class-metrics-table thead th,
+.ml-per-class-metrics-table tbody th {
+  color: var(--text-primary, #e2e8f0);
+  background: var(--surface-secondary, rgba(255, 255, 255, 0.04));
+  font-weight: 650;
+}
+
+.ml-per-class-metrics-table tbody th {
+  text-align: left;
+}
+
+.ml-per-class-metrics-table td {
+  color: var(--text-primary, #e2e8f0);
+  font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  .ml-per-class-metrics-table th,
+  .ml-per-class-metrics-table td {
+    padding: 10px 12px;
+  }
+}
+
 /* Saved dataset library */
 .dataset-library {
   display: flex;
@@ -2364,4 +2506,167 @@ tbody tr:hover {
 .signout-button:focus-visible {
   outline: 2px solid var(--accent-primary);
   outline-offset: 3px;
+}
+
+
+/* Saved models dashboard */
+.saved-models-library {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.saved-models-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+  gap: 14px;
+}
+
+.saved-model-card {
+  min-width: 0;
+  padding: 17px;
+  border: 1px solid #26394b;
+  border-radius: 12px;
+  background: #101e2d;
+  transition: border-color 160ms ease, transform 160ms ease;
+}
+
+.saved-model-card:hover {
+  border-color: #39766f;
+  transform: translateY(-2px);
+}
+
+.saved-model-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.saved-model-icon {
+  display: grid;
+  width: 42px;
+  height: 42px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid #31534f;
+  border-radius: 11px;
+  color: #78d8c8;
+  background: #17312f;
+}
+
+.saved-model-card h3 {
+  overflow: hidden;
+  margin: 15px 0;
+  color: #e8f0f7;
+  font-size: 14px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saved-model-details {
+  display: grid;
+  gap: 11px;
+}
+
+.saved-model-details > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.saved-model-details span,
+.saved-model-metrics-heading span {
+  color: #8193a7;
+  font-size: 10px;
+}
+
+.saved-model-details strong {
+  overflow: hidden;
+  color: #cbd8e4;
+  font-size: 11px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saved-model-metrics {
+  margin-top: 17px;
+  padding-top: 13px;
+  border-top: 1px solid #26394b;
+}
+
+.saved-model-metrics-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 11px;
+}
+
+.saved-model-metrics-heading strong {
+  color: #dce7f1;
+  font-size: 11px;
+}
+
+.saved-model-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.saved-model-metric {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid #26394b;
+  border-radius: 8px;
+  background: rgba(8, 19, 30, 0.45);
+}
+
+.saved-model-metric span {
+  overflow: hidden;
+  color: #8193a7;
+  font-size: 9px;
+  text-overflow: ellipsis;
+  text-transform: capitalize;
+  white-space: nowrap;
+}
+
+.saved-model-metric strong {
+  color: #78d8c8;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.saved-model-no-metrics {
+  margin: 0;
+  color: #8193a7;
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.saved-model-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 15px;
+  padding-top: 12px;
+  border-top: 1px solid #26394b;
+  color: #8193a7;
+  font-size: 10px;
+}
+
+.saved-model-footer span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .saved-models-grid {
+    grid-template-columns: 1fr;
+  }
 }
