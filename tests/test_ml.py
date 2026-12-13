@@ -831,3 +831,128 @@ def test_model_list_is_isolated_between_accounts(
 
     assert other_response.status_code == 200
     assert other_response.json() == {"models": []}
+
+
+
+def _create_comparable_models(client, monkeypatch, model_dir):
+    monkeypatch.setattr(ml_service, "MODEL_DIR", model_dir)
+    dataframe = pd.DataFrame(
+        {
+            "feature": list(range(40)),
+            "target": ["yes", "no"] * 20,
+            "other_target": ["no", "yes"] * 20,
+        }
+    )
+    dataset_id = upload_dataframe(client, dataframe)
+
+    first = client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "target", "task": "classification"},
+    )
+    second = client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "target", "task": "classification"},
+    )
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    return dataset_id, first.json()["model_id"], second.json()["model_id"]
+
+
+def test_model_comparison_requires_authentication(client):
+    response = client.post(
+        "/models/compare",
+        json={"model_ids": ["00000000-0000-4000-8000-000000000001",
+                            "00000000-0000-4000-8000-000000000002"]},
+    )
+    assert response.status_code == 401
+
+
+def test_model_comparison_returns_metrics_for_compatible_models(
+    authenticated_client, tmp_path, monkeypatch
+):
+    dataset_id, first_id, second_id = _create_comparable_models(
+        authenticated_client, monkeypatch, tmp_path / "models"
+    )
+
+    response = authenticated_client.post(
+        "/models/compare",
+        json={"model_ids": [first_id, second_id]},
+    )
+    assert response.status_code == 200, response.text
+
+    result = response.json()
+    assert result["dataset_id"] == dataset_id
+    assert result["target_column"] == "target"
+    assert result["task"] == "classification"
+    assert [model["model_id"] for model in result["models"]] == [
+        first_id, second_id
+    ]
+    for model in result["models"]:
+        assert set(model["metrics"]) == {"accuracy", "f1_weighted"}
+        assert "storage_key" not in model
+        assert "path" not in model
+
+
+def test_model_comparison_rejects_duplicate_ids(
+    authenticated_client, tmp_path, monkeypatch
+):
+    _, first_id, _ = _create_comparable_models(
+        authenticated_client, monkeypatch, tmp_path / "models"
+    )
+    response = authenticated_client.post(
+        "/models/compare",
+        json={"model_ids": [first_id, first_id]},
+    )
+    assert response.status_code == 400
+
+
+def test_model_comparison_rejects_different_targets(
+    authenticated_client, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(ml_service, "MODEL_DIR", tmp_path / "models")
+    dataframe = pd.DataFrame(
+        {
+            "feature": list(range(40)),
+            "target": ["yes", "no"] * 20,
+            "other_target": ["no", "yes"] * 20,
+        }
+    )
+    dataset_id = upload_dataframe(authenticated_client, dataframe)
+
+    first = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "target", "task": "classification"},
+    )
+    second = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "other_target", "task": "classification"},
+    )
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+
+    response = authenticated_client.post(
+        "/models/compare",
+        json={
+            "model_ids": [
+                first.json()["model_id"],
+                second.json()["model_id"],
+            ]
+        },
+    )
+    assert response.status_code == 400
+    assert "same dataset, target column and task" in response.json()["detail"]
+
+
+def test_model_comparison_isolated_between_accounts(
+    authenticated_client, other_authenticated_client, tmp_path, monkeypatch
+):
+    _, first_id, second_id = _create_comparable_models(
+        authenticated_client, monkeypatch, tmp_path / "models"
+    )
+
+    response = other_authenticated_client.post(
+        "/models/compare",
+        json={"model_ids": [first_id, second_id]},
+    )
+    assert response.status_code == 400
+    assert "unavailable" in response.json()["detail"]

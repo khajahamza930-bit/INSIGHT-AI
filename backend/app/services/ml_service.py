@@ -8,6 +8,8 @@ import numpy as np
 import pandas as pd
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
+from sklearn.linear_model import LinearRegression, LogisticRegression
+from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import (
     accuracy_score,
@@ -59,6 +61,7 @@ def train_model(
     target_column: str,
     owner_id: str,
     task: str = "auto",
+    algorithm: str = "random_forest",
 ) -> dict:
     if not isinstance(owner_id, str) or not owner_id.strip():
         raise ValueError("A valid model owner is required.")
@@ -80,6 +83,24 @@ def train_model(
 
     if selected_task not in {"classification", "regression"}:
         raise ValueError("Task must be auto, classification, or regression.")
+
+    supported_algorithms = {
+        "classification": {
+            "random_forest",
+            "decision_tree",
+            "logistic_regression",
+        },
+        "regression": {
+            "random_forest",
+            "decision_tree",
+            "linear_regression",
+        },
+    }
+
+    if algorithm not in supported_algorithms[selected_task]:
+        raise ValueError(
+            f"Algorithm '{algorithm}' is not supported for {selected_task}."
+        )
 
     if selected_task == "regression":
         numeric_target = pd.to_numeric(
@@ -165,12 +186,21 @@ def train_model(
                 "Not enough rows to create a stratified training and test split."
             )
 
-        estimator = RandomForestClassifier(
-            n_estimators=200,
-            random_state=42,
-            class_weight=None,
-            n_jobs=-1,
-        )
+        if algorithm == "random_forest":
+            estimator = RandomForestClassifier(
+                n_estimators=200,
+                random_state=42,
+                class_weight=None,
+                n_jobs=-1,
+            )
+        elif algorithm == "decision_tree":
+            estimator = DecisionTreeClassifier(random_state=42)
+        else:
+            estimator = LogisticRegression(
+                max_iter=1000,
+                random_state=42,
+            )
+
         stratify = y
 
     else:
@@ -182,11 +212,17 @@ def train_model(
         if test_count > len(features) - 2:
             raise ValueError("Not enough rows for a training and test split.")
 
-        estimator = RandomForestRegressor(
-            n_estimators=200,
-            random_state=42,
-            n_jobs=-1,
-        )
+        if algorithm == "random_forest":
+            estimator = RandomForestRegressor(
+                n_estimators=200,
+                random_state=42,
+                n_jobs=-1,
+            )
+        elif algorithm == "decision_tree":
+            estimator = DecisionTreeRegressor(random_state=42)
+        else:
+            estimator = LinearRegression()
+
         stratify = None
 
     X_train, X_test, y_train, y_test = train_test_split(
@@ -363,6 +399,7 @@ def train_model(
         "dataset_id": dataset_id,
         "target_column": target_column,
         "task": selected_task,
+        "algorithm": algorithm,
         "feature_columns": features.columns.tolist(),
         "training_rows": int(len(X_train)),
         "testing_rows": int(len(X_test)),
@@ -556,3 +593,120 @@ def list_models(owner_id: str) -> list[dict]:
         )
 
     return models
+
+
+
+def compare_models(owner_id: str, model_ids: list[str]) -> dict:
+    """Compare compatible saved models owned by one account."""
+    if not isinstance(owner_id, str) or not owner_id.strip():
+        raise ValueError("A valid model owner is required.")
+
+    if not isinstance(model_ids, list) or not 2 <= len(model_ids) <= 4:
+        raise ValueError("Select between 2 and 4 models to compare.")
+
+    try:
+        normalized_ids = [str(UUID(model_id)) for model_id in model_ids]
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise ValueError("One or more selected model IDs are invalid.") from exc
+
+    if len(set(normalized_ids)) != len(normalized_ids):
+        raise ValueError("Choose each model only once.")
+
+    placeholders = ",".join("?" for _ in normalized_ids)
+    with database_connection() as connection:
+        records = connection.execute(
+            f"""
+            SELECT
+                m.id AS model_id,
+                m.dataset_id,
+                d.original_filename AS dataset_filename,
+                m.algorithm,
+                m.task,
+                m.target_column,
+                m.metrics_json,
+                m.created_at
+            FROM models AS m
+            LEFT JOIN datasets AS d
+                ON d.id = m.dataset_id
+                AND d.owner_id = m.owner_id
+            WHERE m.owner_id = ?
+                AND m.id IN ({placeholders})
+            """,
+            [owner_id, *normalized_ids],
+        ).fetchall()
+
+    if len(records) != len(normalized_ids):
+        raise ValueError("One or more selected models are unavailable.")
+
+    by_id = {record["model_id"]: record for record in records}
+    ordered_records = [by_id[model_id] for model_id in normalized_ids]
+
+    first = ordered_records[0]
+    compatibility = (
+        first["dataset_id"],
+        first["target_column"],
+        first["task"],
+    )
+
+    if not first["dataset_id"] or first["task"] not in {
+        "classification",
+        "regression",
+    }:
+        raise ValueError("These models do not have comparable evaluation data.")
+
+    required_metrics = (
+        ("accuracy", "f1_weighted")
+        if first["task"] == "classification"
+        else ("mae", "rmse", "r2")
+    )
+
+    compared = []
+    for record in ordered_records:
+        if (
+            record["dataset_id"],
+            record["target_column"],
+            record["task"],
+        ) != compatibility:
+            raise ValueError(
+                "Models must use the same dataset, target column and task."
+            )
+
+        try:
+            metrics = json.loads(record["metrics_json"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "A selected model has invalid evaluation metrics."
+            ) from exc
+
+        if not isinstance(metrics, dict):
+            raise ValueError("A selected model has invalid evaluation metrics.")
+
+        safe_metrics = {}
+        for metric in required_metrics:
+            value = metrics.get(metric)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+            ):
+                raise ValueError(
+                    "A selected model has incomplete or invalid metrics."
+                )
+            safe_metrics[metric] = value
+
+        compared.append(
+            {
+                "model_id": record["model_id"],
+                "algorithm": record["algorithm"],
+                "created_at": record["created_at"],
+                "metrics": safe_metrics,
+            }
+        )
+
+    return {
+        "dataset_id": first["dataset_id"],
+        "dataset_filename": first["dataset_filename"],
+        "target_column": first["target_column"],
+        "task": first["task"],
+        "models": compared,
+    }

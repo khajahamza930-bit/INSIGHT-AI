@@ -103,6 +103,7 @@ function App() {
   const [mobileMenu, setMobileMenu] = useState(false)
   const [targetColumn, setTargetColumn] = useState('')
   const [trainingTask, setTrainingTask] = useState('auto')
+  const [trainingAlgorithm, setTrainingAlgorithm] = useState('random_forest')
   const [training, setTraining] = useState(false)
   const [trainingError, setTrainingError] = useState('')
   const [modelResult, setModelResult] = useState(null)
@@ -846,6 +847,7 @@ function App() {
           body: JSON.stringify({
             target_column: targetColumn,
             task: trainingTask,
+            algorithm: trainingAlgorithm,
           }),
         },
       )
@@ -1607,6 +1609,7 @@ function App() {
                       value={trainingTask}
                       onChange={(event) => {
                         setTrainingTask(event.target.value)
+                        setTrainingAlgorithm('random_forest')
                         setModelResult(null)
                         setPredictionResult(null)
                       }}
@@ -1615,6 +1618,35 @@ function App() {
                       <option value="auto">Automatic detection</option>
                       <option value="classification">Classification</option>
                       <option value="regression">Regression</option>
+                    </select>
+                  </label>
+
+                  <label className="ml-field">
+                    <span>Training algorithm</span>
+                    <small className="ml-field-help">
+                      Choose the learning algorithm for this training run.
+                    </small>
+                    <select
+                      value={trainingAlgorithm}
+                      onChange={(event) => {
+                        setTrainingAlgorithm(event.target.value)
+                        setModelResult(null)
+                        setPredictionResult(null)
+                      }}
+                      disabled={training}
+                    >
+                      <option value="random_forest">Random Forest</option>
+                      <option value="decision_tree">Decision Tree</option>
+                      {trainingTask !== 'regression' && (
+                        <option value="logistic_regression">
+                          Logistic Regression
+                        </option>
+                      )}
+                      {trainingTask !== 'classification' && (
+                        <option value="linear_regression">
+                          Linear Regression
+                        </option>
+                      )}
                     </select>
                   </label>
 

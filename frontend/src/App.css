@@ -277,7 +277,7 @@ tbody tr:hover { background: #172a3b; }
 
 .ml-training-controls {
   display: grid;
-  grid-template-columns: minmax(180px, 1fr) minmax(180px, 1fr) auto;
+  grid-template-columns: repeat(3, minmax(150px, 1fr)) auto;
   align-items: end;
   gap: 14px;
   margin-top: 22px;

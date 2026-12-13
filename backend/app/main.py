@@ -37,6 +37,7 @@ from backend.app.services.cleaning_service import (
 from backend.app.services.ml_service import (
     ModelArtifactError,
     ModelPredictionError,
+    compare_models,
     list_models,
     predict_model,
     train_model,
@@ -51,10 +52,20 @@ class AuthRequest(BaseModel):
 class TrainingRequest(BaseModel):
     target_column: str
     task: Literal["auto", "classification", "regression"] = "auto"
+    algorithm: Literal[
+        "random_forest",
+        "decision_tree",
+        "logistic_regression",
+        "linear_regression",
+    ] = "random_forest"
 
 
 class PredictionRequest(BaseModel):
     rows: list[dict] = Field(min_length=1, max_length=1000)
+
+
+class ModelComparisonRequest(BaseModel):
+    model_ids: list[str] = Field(min_length=2, max_length=4)
 
 
 class MissingValueOperation(BaseModel):
@@ -470,6 +481,7 @@ def train_dataset_model(
             target_column=request.target_column,
             owner_id=user["id"],
             task=request.task,
+            algorithm=request.algorithm,
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -480,6 +492,23 @@ def train_dataset_model(
 @app.get("/models")
 def get_saved_models(user: dict = Depends(get_current_user)):
     return {"models": list_models(owner_id=user["id"])}
+
+
+@app.post("/models/compare")
+def compare_saved_models(
+    http_request: Request,
+    request: ModelComparisonRequest,
+    user: dict = Depends(get_current_user),
+):
+    _require_csrf(http_request, user)
+
+    try:
+        return compare_models(
+            owner_id=user["id"],
+            model_ids=request.model_ids,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/models/{model_id}/predict")
