@@ -31,15 +31,7 @@ import DataCleaningStudio from './DataCleaningStudio.jsx'
 
 import AuthScreen from './AuthScreen.jsx'
 import './App.css'
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts'
+
 
 const API_BASE = import.meta.env.VITE_API_URL || ''
 
@@ -72,6 +64,7 @@ async function apiFetch(url, options = {}) {
 }
 
 const DistributionChart = lazy(() => import('./DistributionChart.jsx'))
+const ModelComparisonCharts = lazy(() => import('./ModelComparisonCharts.jsx'))
 
 function App() {
   const PREVIEW_PAGE_SIZE = 20
@@ -1464,68 +1457,9 @@ function App() {
                     </button>
                   </div>
 
-                  <div className="model-comparison-chart-grid">
-                    {(modelComparison.task === 'classification'
-                      ? [
-                          { key: 'accuracy', label: 'Accuracy', suffix: '%', multiplier: 100 },
-                          { key: 'f1_weighted', label: 'Weighted F1', suffix: '%', multiplier: 100 },
-                        ]
-                      : [
-                          { key: 'mae', label: 'Mean Absolute Error', suffix: '', multiplier: 1 },
-                          { key: 'rmse', label: 'Root Mean Squared Error', suffix: '', multiplier: 1 },
-                          { key: 'r2', label: 'R-squared Score', suffix: '', multiplier: 1 },
-                        ]
-                    ).map((metric) => {
-                      const chartData = modelComparison.models.map((model) => ({
-                        name: model.algorithm || 'Model',
-                        value: model.metrics[metric.key] * metric.multiplier,
-                      }))
-
-                      return (
-                        <article className="model-comparison-chart-card" key={metric.key}>
-                          <div className="model-comparison-chart-title">
-                            <strong>{metric.label}</strong>
-                            <span>
-                              {['mae', 'rmse'].includes(metric.key)
-                                ? 'Lower is better'
-                                : 'Higher is better'}
-                            </span>
-                          </div>
-                          <div className="model-comparison-chart">
-                            <ResponsiveContainer width="100%" height="100%">
-                              <BarChart data={chartData} margin={{ top: 8, right: 8, left: -18, bottom: 8 }}>
-                                <CartesianGrid stroke="#26394b" strokeDasharray="3 3" />
-                                <XAxis
-                                  dataKey="name"
-                                  tick={{ fill: '#9aabbd', fontSize: 10 }}
-                                  axisLine={{ stroke: '#34495c' }}
-                                  tickLine={false}
-                                />
-                                <YAxis
-                                  tick={{ fill: '#8193a7', fontSize: 10 }}
-                                  axisLine={false}
-                                  tickLine={false}
-                                />
-                                <Tooltip
-                                  contentStyle={{
-                                    background: '#101e2d',
-                                    border: '1px solid #31534f',
-                                    borderRadius: 8,
-                                    color: '#e8f0f7',
-                                  }}
-                                  formatter={(value) => [
-                                    `${Number(value).toFixed(3)}${metric.suffix}`,
-                                    metric.label,
-                                  ]}
-                                />
-                                <Bar dataKey="value" fill="#78d8c8" radius={[5, 5, 0, 0]} />
-                              </BarChart>
-                            </ResponsiveContainer>
-                          </div>
-                        </article>
-                      )
-                    })}
-                  </div>
+                  <Suspense fallback={<div className="empty-chart">Loading comparison charts...</div>}>
+                    <ModelComparisonCharts modelComparison={modelComparison} />
+                  </Suspense>
 
                   <div className="model-comparison-table-wrap">
                     <table className="model-comparison-table">
