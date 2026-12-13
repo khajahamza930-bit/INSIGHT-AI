@@ -85,6 +85,10 @@ function App() {
   const [modelComparison, setModelComparison] = useState(null)
   const [comparisonLoading, setComparisonLoading] = useState(false)
   const [comparisonError, setComparisonError] = useState('')
+  const [experimentSearch, setExperimentSearch] = useState('')
+  const [experimentTaskFilter, setExperimentTaskFilter] = useState('all')
+  const [experimentAlgorithmFilter, setExperimentAlgorithmFilter] = useState('all')
+  const [experimentSort, setExperimentSort] = useState('newest')
 
   const selectedModels = savedModels.filter((model) =>
     selectedModelIds.includes(model.model_id),
@@ -98,6 +102,81 @@ function App() {
         model.target_column === selectedModels[0].target_column &&
         model.task === selectedModels[0].task,
     )
+  const bestModelIds = useMemo(() => {
+    const groups = new Map()
+
+    savedModels.forEach((model) => {
+      const metricName =
+        model.task === 'classification'
+          ? 'accuracy'
+          : model.task === 'regression'
+            ? 'r2'
+            : null
+      const score = metricName ? model.metrics?.[metricName] : null
+
+      if (!Number.isFinite(score)) return
+
+      const groupKey = [
+        model.dataset_id,
+        model.target_column,
+        model.task,
+      ].join('::')
+
+      const current = groups.get(groupKey)
+      if (!current || score > current.score) {
+        groups.set(groupKey, { model_id: model.model_id, score })
+      }
+    })
+
+    return new Set(
+      [...groups.values()].map((entry) => entry.model_id),
+    )
+  }, [savedModels])
+
+  const experimentAlgorithms = useMemo(
+    () => [...new Set(savedModels.map((model) => model.algorithm).filter(Boolean))].sort(),
+    [savedModels],
+  )
+
+  const visibleModels = useMemo(() => {
+    const query = experimentSearch.trim().toLowerCase()
+
+    const filtered = savedModels.filter((model) => {
+      const searchableText = [
+        model.algorithm,
+        model.dataset_filename,
+        model.target_column,
+      ].filter(Boolean).join(' ').toLowerCase()
+
+      return (
+        (!query || searchableText.includes(query)) &&
+        (experimentTaskFilter === 'all' || model.task === experimentTaskFilter) &&
+        (experimentAlgorithmFilter === 'all' ||
+          model.algorithm === experimentAlgorithmFilter)
+      )
+    })
+
+    return [...filtered].sort((a, b) => {
+      if (experimentSort === 'oldest') {
+        return Date.parse(a.created_at || 0) - Date.parse(b.created_at || 0)
+      }
+      if (experimentSort === 'best') {
+        const aIsBest = bestModelIds.has(a.model_id)
+        const bIsBest = bestModelIds.has(b.model_id)
+
+        if (aIsBest !== bIsBest) return aIsBest ? -1 : 1
+      }
+      return Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0)
+    })
+  }, [
+    savedModels,
+    experimentSearch,
+    experimentTaskFilter,
+    experimentAlgorithmFilter,
+    experimentSort,
+    bestModelIds,
+  ])
+
   const accountSessionRef = useRef(user?.id || null)
   const [datasetLibrary, setDatasetLibrary] = useState([])
   const [datasetLibraryLoading, setDatasetLibraryLoading] = useState(false)
@@ -1399,6 +1478,71 @@ function App() {
                 </button>
               </div>
 
+              <section className="experiment-summary" aria-label="Experiment summary">
+                <article>
+                  <span>Total training runs</span>
+                  <strong>{savedModels.length}</strong>
+                </article>
+                <article>
+                  <span>Classification runs</span>
+                  <strong>{savedModels.filter((model) => model.task === 'classification').length}</strong>
+                </article>
+                <article>
+                  <span>Regression runs</span>
+                  <strong>{savedModels.filter((model) => model.task === 'regression').length}</strong>
+                </article>
+              </section>
+
+              <section className="experiment-controls" aria-label="Experiment history filters">
+                <label className="experiment-search">
+                  <span>Search experiments</span>
+                  <input
+                    type="search"
+                    value={experimentSearch}
+                    onChange={(event) => setExperimentSearch(event.target.value)}
+                    placeholder="Search algorithm, dataset, or target..."
+                  />
+                </label>
+                <label>
+                  <span>Task</span>
+                  <select
+                    value={experimentTaskFilter}
+                    onChange={(event) => setExperimentTaskFilter(event.target.value)}
+                  >
+                    <option value="all">All tasks</option>
+                    <option value="classification">Classification</option>
+                    <option value="regression">Regression</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Algorithm</span>
+                  <select
+                    value={experimentAlgorithmFilter}
+                    onChange={(event) => setExperimentAlgorithmFilter(event.target.value)}
+                  >
+                    <option value="all">All algorithms</option>
+                    {experimentAlgorithms.map((algorithm) => (
+                      <option value={algorithm} key={algorithm}>{algorithm.replaceAll('_', ' ')}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span>Sort by</span>
+                  <select
+                    value={experimentSort}
+                    onChange={(event) => setExperimentSort(event.target.value)}
+                  >
+                    <option value="newest">Newest first</option>
+                    <option value="oldest">Oldest first</option>
+                    <option value="best">Best runs first</option>
+                  </select>
+                </label>
+              </section>
+
+              <p className="experiment-results-count">
+                Showing {visibleModels.length} of {savedModels.length} training runs
+              </p>
+
               <section className="model-comparison-toolbar" aria-label="Model comparison selection">
                 <div>
                   <strong>Compare saved models</strong>
@@ -1513,9 +1657,9 @@ function App() {
                   <strong>Loading your saved models...</strong>
                   <span>Fetching models saved to your account.</span>
                 </div>
-              ) : savedModels.length > 0 ? (
+              ) : visibleModels.length > 0 ? (
                 <div className="saved-models-grid">
-                  {savedModels.map((model) => {
+                  {visibleModels.map((model) => {
                     const metrics =
                       model.metrics && typeof model.metrics === 'object'
                         ? Object.entries(model.metrics).filter(
@@ -1537,6 +1681,11 @@ function App() {
                                 ? 'REGRESSION'
                                 : String(model.task || 'MODEL').toUpperCase()}
                           </span>
+                          {bestModelIds.has(model.model_id) && (
+                            <span className="experiment-best-badge">
+                              BEST RUN
+                            </span>
+                          )}
                         </div>
 
                         <button
@@ -1638,8 +1787,16 @@ function App() {
                   <div className="dataset-library-empty-icon">
                     <BrainCircuit size={25} />
                   </div>
-                  <strong>No saved models yet</strong>
-                  <span>Train a model from one of your datasets and it will appear here.</span>
+                  <strong>
+                    {savedModels.length === 0
+                      ? 'No saved models yet'
+                      : 'No experiments match these filters'}
+                  </strong>
+                  <span>
+                    {savedModels.length === 0
+                      ? 'Train a model from one of your datasets and it will appear here.'
+                      : 'Try changing your search or filter settings to see more training runs.'}
+                  </span>
                   <button
                     className="primary-button"
                     type="button"
