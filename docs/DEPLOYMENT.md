@@ -93,6 +93,32 @@ SameSite=None requires Secure cookies.
 For same-site subdomains, SameSite=Lax may be appropriate.
 Restart the backend after changing environment variables.
 
+### HTTPS and Reverse Proxy
+
+In production, terminate TLS at the hosting platform or its trusted
+reverse proxy. Configure that layer to redirect HTTP requests to HTTPS
+and renew TLS certificates.
+
+The backend should receive traffic through the hosting platform's
+intended private or proxied connection. Do not expose an unprotected
+backend endpoint publicly when the deployment architecture provides
+a private connection.
+
+The application does not currently enable HTTPS redirect middleware
+or trust forwarded proxy headers. This is intentional: proxy behaviour
+and trusted proxy addresses differ between hosting providers. Do not
+enable proxy-header trust for arbitrary clients.
+
+Authentication rate limiting currently uses the direct connection
+address (`request.client.host`). Behind a reverse proxy, multiple
+visitors may therefore share the proxy's rate-limit identity. Before
+enabling proxy-aware client IP handling, configure the actual trusted
+proxy addresses and ensure the proxy overwrites forwarded headers
+rather than accepting client-supplied values.
+
+Verify that the public frontend and backend are both accessible only
+through HTTPS, and that Secure cookies are enabled in production.
+
 ## 7. Model Signing Key
 
 Provide INSIGHT_AI_MODEL_SIGNING_KEY as a private random secret of at least 32 bytes.
