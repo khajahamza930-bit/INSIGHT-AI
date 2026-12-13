@@ -1,5 +1,6 @@
 function MLMetricGuide({ modelResult }) {
   const confusionMatrix = modelResult.evaluation?.confusion_matrix;
+  const perClassMetrics = modelResult.evaluation?.per_class_metrics;
   return (
     <>
                     <section className="ml-metric-guide" aria-label="Model reliability">
@@ -158,6 +159,50 @@ function MLMetricGuide({ modelResult }) {
                         </div>
                       )}
                     </section>
+
+
+    {modelResult.task === 'classification' &&
+
+        Array.isArray(perClassMetrics) &&
+        perClassMetrics.length > 0 && (
+          <section
+            className="ml-metric-guide ml-per-class-metrics"
+            aria-label="Per-class classification metrics"
+          >
+            <div className="ml-metric-guide-heading">
+              <h5>Per-class performance</h5>
+              <p>
+                Precision, recall and F1-score are calculated separately
+                for each class using the held-out test data.
+              </p>
+            </div>
+
+            <div className="ml-per-class-metrics-scroll">
+              <table className="ml-per-class-metrics-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Class</th>
+                    <th scope="col">Precision</th>
+                    <th scope="col">Recall</th>
+                    <th scope="col">F1-score</th>
+                    <th scope="col">Support</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {perClassMetrics.map((item) => (
+                    <tr key={item.label}>
+                      <th scope="row">{item.label}</th>
+                      <td>{(item.precision * 100).toFixed(1)}%</td>
+                      <td>{(item.recall * 100).toFixed(1)}%</td>
+                      <td>{(item.f1_score * 100).toFixed(1)}%</td>
+                      <td>{item.support}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
 
 
     {modelResult.task === 'classification' &&

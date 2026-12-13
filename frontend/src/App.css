@@ -2238,6 +2238,53 @@ tbody tr:hover {
   }
 }
 
+/* Per-class classification metrics */
+.ml-per-class-metrics-scroll {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle, #29394b);
+  border-radius: 9px;
+}
+
+.ml-per-class-metrics-table {
+  width: 100%;
+  min-width: 520px;
+  border-collapse: collapse;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.ml-per-class-metrics-table th,
+.ml-per-class-metrics-table td {
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border-subtle, #29394b);
+  border-right: 1px solid var(--border-subtle, #29394b);
+  font-size: 12px;
+}
+
+.ml-per-class-metrics-table thead th,
+.ml-per-class-metrics-table tbody th {
+  color: var(--text-primary, #e2e8f0);
+  background: var(--surface-secondary, rgba(255, 255, 255, 0.04));
+  font-weight: 650;
+}
+
+.ml-per-class-metrics-table tbody th {
+  text-align: left;
+}
+
+.ml-per-class-metrics-table td {
+  color: var(--text-primary, #e2e8f0);
+  font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  .ml-per-class-metrics-table th,
+  .ml-per-class-metrics-table td {
+    padding: 10px 12px;
+  }
+}
+
 /* Saved dataset library */
 .dataset-library {
   display: flex;

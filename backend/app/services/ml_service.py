@@ -13,6 +13,7 @@ from sklearn.metrics import (
     accuracy_score,
     confusion_matrix,
     f1_score,
+    precision_recall_fscore_support,
     mean_absolute_error,
     mean_squared_error,
     r2_score,
@@ -242,6 +243,24 @@ def train_model(
             labels=class_labels,
         ).tolist()
 
+        precision, recall, class_f1, support = precision_recall_fscore_support(
+            y_test,
+            predictions,
+            labels=class_labels,
+            zero_division=0,
+        )
+        per_class_metrics = [
+            {
+                "label": str(label),
+                "precision": round(float(class_precision), 4),
+                "recall": round(float(class_recall), 4),
+                "f1_score": round(float(class_score), 4),
+                "support": int(class_support),
+            }
+            for label, class_precision, class_recall, class_score, class_support
+            in zip(class_labels, precision, recall, class_f1, support)
+        ]
+
         evaluation.update({
             "baseline_name": "majority_class",
             "baseline_value": round(baseline_accuracy, 4),
@@ -261,6 +280,7 @@ def train_model(
                 "labels": [str(value) for value in class_labels],
                 "matrix": matrix,
             },
+            "per_class_metrics": per_class_metrics,
         })
         classes = [str(value) for value in pipeline.named_steps["model"].classes_]
     else:

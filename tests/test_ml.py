@@ -728,3 +728,26 @@ def test_classification_returns_confusion_matrix(
 
     for index, label in enumerate(matrix_data["labels"]):
         assert sum(matrix[index]) == class_counts[label]
+
+    per_class = evaluation["per_class_metrics"]
+    assert [item["label"] for item in per_class] == matrix_data["labels"]
+    assert len(per_class) == len(matrix_data["labels"])
+
+    for index, item in enumerate(per_class):
+        true_positives = matrix[index][index]
+        actual_count = sum(matrix[index])
+        predicted_count = sum(row[index] for row in matrix)
+
+        expected_recall = (
+            true_positives / actual_count if actual_count else 0
+        )
+        expected_precision = (
+            true_positives / predicted_count if predicted_count else 0
+        )
+
+        assert item["support"] == actual_count
+        assert item["precision"] == round(expected_precision, 4)
+        assert item["recall"] == round(expected_recall, 4)
+        assert 0 <= item["f1_score"] <= 1
+        assert 0 <= item["precision"] <= 1
+        assert 0 <= item["recall"] <= 1
