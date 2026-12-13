@@ -76,6 +76,7 @@ function App() {
   const [authNotice, setAuthNotice] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
   const fileInputRef = useRef(null)
+  const modelPackageInputRef = useRef(null)
   const datasetLoadRequestRef = useRef(0)
   const distributionRequestRef = useRef(0)
   const datasetLibraryRequestRef = useRef(0)
@@ -84,6 +85,8 @@ function App() {
   const [savedModelsLoading, setSavedModelsLoading] = useState(false)
   const [savedModelsError, setSavedModelsError] = useState('')
   const [modelDownloadBusy, setModelDownloadBusy] = useState('')
+  const [modelImportBusy, setModelImportBusy] = useState(false)
+  const [modelImportNotice, setModelImportNotice] = useState('')
   const [selectedModelIds, setSelectedModelIds] = useState([])
   const [modelComparison, setModelComparison] = useState(null)
   const [comparisonLoading, setComparisonLoading] = useState(false)
@@ -725,7 +728,11 @@ function App() {
     setSavedModelsError('')
 
     try {
-      const endpoint = format === 'joblib' ? 'download' : 'export'
+      const endpoint = format === 'joblib'
+        ? 'download'
+        : format === 'package'
+          ? 'package'
+          : 'export'
       const response = await apiFetch(
         `${API_BASE}/models/${encodeURIComponent(modelId)}/${endpoint}`,
       )
@@ -742,9 +749,10 @@ function App() {
       const link = document.createElement('a')
 
       link.href = objectUrl
-      link.download =
-        format === 'joblib'
-          ? `insight-ai-model-${modelId}.joblib`
+      link.download = format === 'joblib'
+        ? `insight-ai-model-${modelId}.joblib`
+        : format === 'package'
+          ? `insight-ai-model-${modelId}.insightmodel`
           : `insight-ai-model-${modelId}.json`
 
       document.body.appendChild(link)
@@ -758,6 +766,47 @@ function App() {
       )
     } finally {
       setModelDownloadBusy('')
+    }
+  }
+
+  async function handleModelPackageImport(event) {
+    const file = event.target.files?.[0]
+    if (!file) return
+
+    setModelImportNotice('')
+    setSavedModelsError('')
+
+    if (!file.name.toLowerCase().endsWith('.insightmodel')) {
+      setSavedModelsError('Only .insightmodel files are accepted.')
+      event.target.value = ''
+      return
+    }
+
+    const formData = new FormData()
+    formData.append('file', file)
+    setModelImportBusy(true)
+
+    try {
+      const response = await apiFetch(`${API_BASE}/models/import`, {
+        method: 'POST',
+        body: formData,
+      })
+      const result = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(result.detail || 'Could not restore this model package.')
+      }
+
+      await refreshSavedModels()
+      setSelectedModelIds([])
+      setModelImportNotice(
+        `Model restored successfully. New model ID: ${result.model_id || 'available in your library'}.`,
+      )
+    } catch (importError) {
+      setSavedModelsError(importError.message || 'Model import failed.')
+    } finally {
+      setModelImportBusy(false)
+      event.target.value = ''
     }
   }
 
@@ -1512,18 +1561,46 @@ function App() {
                   <h2>Your model library</h2>
                   <p>Models trained in your workspace, with their saved evaluation metrics.</p>
                 </div>
-                <button
-                  className="secondary-button"
-                  type="button"
-                  onClick={refreshSavedModels}
-                  disabled={savedModelsLoading}
-                >
-                  {savedModelsLoading
-                    ? <LoaderCircle className="spin" size={16} />
-                    : <RefreshCw size={16} />}
-                  Refresh
-                </button>
+                <div className="model-library-heading-actions">
+                  <input
+                    ref={modelPackageInputRef}
+                    className="visually-hidden"
+                    type="file"
+                    accept=".insightmodel,application/octet-stream"
+                    onChange={handleModelPackageImport}
+                    tabIndex={-1}
+                  />
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    onClick={() => modelPackageInputRef.current?.click()}
+                    disabled={modelImportBusy}
+                  >
+                    {modelImportBusy
+                      ? <LoaderCircle className="spin" size={16} />
+                      : <Upload size={16} />}
+                    {modelImportBusy ? 'Restoring...' : 'Import Model'}
+                  </button>
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    onClick={refreshSavedModels}
+                    disabled={savedModelsLoading}
+                  >
+                    {savedModelsLoading
+                      ? <LoaderCircle className="spin" size={16} />
+                      : <RefreshCw size={16} />}
+                    Refresh
+                  </button>
+                </div>
               </div>
+
+              {modelImportNotice && (
+                <p className="model-import-notice" role="status">
+                  <CheckCircle2 size={15} />
+                  {modelImportNotice}
+                </p>
+              )}
 
               <section className="experiment-summary" aria-label="Experiment summary">
                 <article>
@@ -1852,6 +1929,19 @@ function App() {
                               <FileJson size={14} />
                             )}
                             Export JSON
+                          </button>
+                          <button
+                            className="model-download-button"
+                            type="button"
+                            onClick={() => handleModelDownload(model.model_id, 'package')}
+                            disabled={Boolean(modelDownloadBusy)}
+                          >
+                            {modelDownloadBusy === `${model.model_id}:package` ? (
+                              <LoaderCircle className="spin" size={14} />
+                            ) : (
+                              <Download size={14} />
+                            )}
+                            Export Package
                           </button>
                         </div>
                       </article>

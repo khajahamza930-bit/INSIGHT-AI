@@ -1,4 +1,6 @@
 from io import BytesIO
+import json
+import zipfile
 
 import pandas as pd
 import pytest
@@ -1182,3 +1184,168 @@ def test_another_account_cannot_download_or_export_model(
 def test_model_download_rejects_invalid_id(authenticated_client):
     response = authenticated_client.get("/models/not-a-valid-uuid/download")
     assert response.status_code == 400
+
+def _configure_model_package_key(monkeypatch):
+    monkeypatch.setenv(
+        "INSIGHT_AI_MODEL_SIGNING_KEY",
+        "test-model-package-signing-key-32-bytes-minimum",
+    )
+
+
+def test_signed_model_package_round_trip(
+    authenticated_client, monkeypatch, tmp_path
+):
+    _configure_model_package_key(monkeypatch)
+    original_model_id = _train_model_for_export(
+        authenticated_client, monkeypatch, tmp_path
+    )
+
+    export_response = authenticated_client.get(
+        f"/models/{original_model_id}/package"
+    )
+    assert export_response.status_code == 200, export_response.text
+    assert export_response.content
+    assert export_response.headers["content-disposition"].endswith(
+        f'model-{original_model_id}.insightmodel"'
+    )
+
+    import_response = authenticated_client.post(
+        "/models/import",
+        files={
+            "file": (
+                "restored.insightmodel",
+                export_response.content,
+                "application/octet-stream",
+            )
+        },
+    )
+    assert import_response.status_code == 200, import_response.text
+
+    imported = import_response.json()
+    assert imported["model_id"] != original_model_id
+    assert imported["dataset_id"] is None
+    assert imported["algorithm"] == "RandomForestClassifier"
+    assert imported["task"] == "classification"
+    assert imported["target_column"] == "passed"
+    assert imported["dataset_filename"]
+    assert imported["feature_columns"]
+
+    models_response = authenticated_client.get("/models")
+    assert models_response.status_code == 200
+    model_ids = {
+        item["model_id"] for item in models_response.json()["models"]
+    }
+    assert original_model_id in model_ids
+    assert imported["model_id"] in model_ids
+
+
+def test_model_package_import_rejects_joblib_upload(authenticated_client):
+    response = authenticated_client.post(
+        "/models/import",
+        files={
+            "file": (
+                "model.joblib",
+                b"not-a-valid-model",
+                "application/octet-stream",
+            )
+        },
+    )
+
+    assert response.status_code == 400
+    assert ".insightmodel" in response.json()["detail"]
+
+
+def test_tampered_model_package_is_rejected_before_deserialization(
+    authenticated_client, monkeypatch, tmp_path
+):
+    _configure_model_package_key(monkeypatch)
+    model_id = _train_model_for_export(
+        authenticated_client, monkeypatch, tmp_path
+    )
+
+    export_response = authenticated_client.get(
+        f"/models/{model_id}/package"
+    )
+    assert export_response.status_code == 200, export_response.text
+
+    source_entries = {}
+    with zipfile.ZipFile(BytesIO(export_response.content), "r") as archive:
+        for name in archive.namelist():
+            source_entries[name] = archive.read(name)
+
+    model_bytes = bytearray(source_entries["model.joblib"])
+    assert model_bytes
+    model_bytes[0] ^= 0x01
+    source_entries["model.joblib"] = bytes(model_bytes)
+
+    tampered_buffer = BytesIO()
+    with zipfile.ZipFile(tampered_buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in source_entries.items():
+            archive.writestr(name, content)
+
+    def fail_if_deserialized(*args, **kwargs):
+        raise AssertionError("joblib.load must not run for a tampered package")
+
+    monkeypatch.setattr(ml_service.joblib, "load", fail_if_deserialized)
+
+    response = authenticated_client.post(
+        "/models/import",
+        files={
+            "file": (
+                "tampered.insightmodel",
+                tampered_buffer.getvalue(),
+                "application/octet-stream",
+            )
+        },
+    )
+
+    assert response.status_code == 400
+    assert "integrity" in response.json()["detail"].lower()
+
+
+def test_another_account_can_import_package_without_access_to_original(
+    authenticated_client,
+    other_authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    _configure_model_package_key(monkeypatch)
+    original_model_id = _train_model_for_export(
+        authenticated_client, monkeypatch, tmp_path
+    )
+
+    export_response = authenticated_client.get(
+        f"/models/{original_model_id}/package"
+    )
+    assert export_response.status_code == 200, export_response.text
+
+    import_response = other_authenticated_client.post(
+        "/models/import",
+        files={
+            "file": (
+                "shared-model.insightmodel",
+                export_response.content,
+                "application/octet-stream",
+            )
+        },
+    )
+    assert import_response.status_code == 200, import_response.text
+    imported_model_id = import_response.json()["model_id"]
+
+    other_models = other_authenticated_client.get("/models").json()["models"]
+    assert imported_model_id in {
+        item["model_id"] for item in other_models
+    }
+    assert original_model_id not in {
+        item["model_id"] for item in other_models
+    }
+
+    original_access = other_authenticated_client.get(
+        f"/models/{original_model_id}/package"
+    )
+    assert original_access.status_code == 404
+
+    imported_access = authenticated_client.get(
+        f"/models/{imported_model_id}/package"
+    )
+    assert imported_access.status_code == 404

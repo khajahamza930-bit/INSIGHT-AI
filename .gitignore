@@ -33,3 +33,6 @@ Thumbs.db
 
 # Local maintenance backups
 backups/
+
+# Local model-package signing secret
+data/model_signing.key

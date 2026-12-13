@@ -35,11 +35,14 @@ from backend.app.services.cleaning_service import (
     preview_cleaning,
 )
 from backend.app.services.ml_service import (
+    MODEL_PACKAGE_MAX_BYTES,
     ModelArtifactError,
     ModelPredictionError,
     compare_models,
+    export_model_package,
     get_model_export,
     get_model_metadata,
+    import_model_package,
     list_models,
     predict_model,
     train_model,
@@ -539,6 +542,64 @@ def export_saved_model_metadata(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/models/{model_id}/package")
+def download_model_package(
+    model_id: str,
+    user: dict = Depends(get_current_user),
+):
+    try:
+        package = export_model_package(
+            owner_id=user["id"],
+            model_id=model_id,
+        )
+        return Response(
+            content=package["content"],
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{package["filename"]}"'
+                )
+            },
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/models/import")
+async def import_saved_model(
+    http_request: Request,
+    file: UploadFile = File(...),
+    user: dict = Depends(get_current_user),
+):
+    try:
+        _require_csrf(http_request, user)
+
+        if not (file.filename or "").lower().endswith(".insightmodel"):
+            raise HTTPException(
+                status_code=400,
+                detail="Only .insightmodel files are accepted.",
+            )
+
+        content = await file.read(MODEL_PACKAGE_MAX_BYTES + 1)
+        if len(content) > MODEL_PACKAGE_MAX_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Model package exceeds the 100 MB upload limit.",
+            )
+
+        try:
+            return import_model_package(
+                owner_id=user["id"],
+                package_bytes=content,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        await file.close()
 
 
 @app.post("/models/compare")

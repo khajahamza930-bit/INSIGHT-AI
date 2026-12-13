@@ -1,5 +1,12 @@
+import hashlib
+import hmac
+import io
 import json
 import math
+import os
+import secrets
+import stat
+import zipfile
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -861,4 +868,356 @@ def compare_models(owner_id: str, model_ids: list[str]) -> dict:
         "target_column": first["target_column"],
         "task": first["task"],
         "models": compared,
+    }
+
+
+# Signed model-package format. Only packages signed with this deployment's
+# dedicated key are accepted; joblib/pickle is never treated as universally safe.
+MODEL_PACKAGE_VERSION = 1
+MODEL_PACKAGE_MAX_BYTES = 100 * 1024 * 1024
+MODEL_PACKAGE_MAX_RATIO = 100
+MODEL_PACKAGE_FILES = {
+    "metadata.json",
+    "model.joblib",
+    "signature.json",
+}
+MODEL_PACKAGE_ALGORITHMS = {
+    "classification": {
+        "RandomForestClassifier",
+        "DecisionTreeClassifier",
+        "LogisticRegression",
+    },
+    "regression": {
+        "RandomForestRegressor",
+        "DecisionTreeRegressor",
+        "LinearRegression",
+    },
+}
+
+
+def _get_model_package_signing_key() -> bytes:
+    """Return a stable, dedicated signing key for model packages."""
+    configured = os.environ.get("INSIGHT_AI_MODEL_SIGNING_KEY")
+    if configured:
+        key = configured.encode("utf-8")
+        if len(key) < 32:
+            raise ValueError(
+                "INSIGHT_AI_MODEL_SIGNING_KEY must contain at least 32 bytes."
+            )
+        return key
+
+    key_path = PROJECT_ROOT / "data" / "model_signing.key"
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+
+    try:
+        descriptor = os.open(
+            key_path,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+            0o600,
+        )
+    except FileExistsError:
+        pass
+    else:
+        try:
+            with os.fdopen(descriptor, "wb") as key_file:
+                key_file.write(secrets.token_bytes(32))
+        except Exception:
+            key_path.unlink(missing_ok=True)
+            raise
+
+    try:
+        key = key_path.read_bytes()
+    except OSError as exc:
+        raise ValueError("Model package signing key is unavailable.") from exc
+
+    if len(key) != 32:
+        raise ValueError("Model package signing key is invalid.")
+
+    if os.name != "nt":
+        try:
+            key_path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+        except OSError:
+            pass
+
+    return key
+
+
+def _canonical_package_metadata(metadata: dict) -> bytes:
+    return json.dumps(
+        metadata,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
+
+
+def _package_signature(metadata: dict, key: bytes) -> str:
+    payload = _canonical_package_metadata(metadata)
+    return hmac.new(key, payload, hashlib.sha256).hexdigest()
+
+
+def export_model_package(owner_id: str, model_id: str) -> dict:
+    """Build a signed .insightmodel ZIP package for an owned saved model."""
+    export = get_model_export(owner_id=owner_id, model_id=model_id)
+    model_bytes = Path(export["path"]).read_bytes()
+
+    if len(model_bytes) > MODEL_PACKAGE_MAX_BYTES:
+        raise ValueError("Model artifact is too large to export.")
+
+    metadata = {
+        "package_version": MODEL_PACKAGE_VERSION,
+        "model_id": export["metadata"]["model_id"],
+        "algorithm": export["metadata"]["algorithm"],
+        "task": export["metadata"]["task"],
+        "target_column": export["metadata"]["target_column"],
+        "dataset_filename": export["metadata"].get("dataset_filename"),
+        "metrics": export["metadata"].get("metrics", {}),
+        "model_sha256": hashlib.sha256(model_bytes).hexdigest(),
+    }
+
+    signature = {
+        "algorithm": "HMAC-SHA256",
+        "value": _package_signature(
+            metadata,
+            _get_model_package_signing_key(),
+        ),
+    }
+
+    output = io.BytesIO()
+    with zipfile.ZipFile(
+        output,
+        mode="w",
+        compression=zipfile.ZIP_DEFLATED,
+        compresslevel=6,
+    ) as archive:
+        archive.writestr(
+            "metadata.json",
+            _canonical_package_metadata(metadata),
+        )
+        archive.writestr("model.joblib", model_bytes)
+        archive.writestr(
+            "signature.json",
+            json.dumps(signature, sort_keys=True, separators=(",", ":")),
+        )
+
+    return {
+        "content": output.getvalue(),
+        "filename": f"insight-ai-model-{metadata['model_id']}.insightmodel",
+        "metadata": metadata,
+    }
+
+
+def _read_model_package(package_bytes: bytes) -> tuple[dict, bytes]:
+    """Validate ZIP structure, bounded sizes, digest, and signature."""
+    if not isinstance(package_bytes, bytes) or not package_bytes:
+        raise ValueError("A valid .insightmodel package is required.")
+
+    if len(package_bytes) > MODEL_PACKAGE_MAX_BYTES:
+        raise ValueError("Model package exceeds the 100 MB upload limit.")
+
+    try:
+        archive_buffer = io.BytesIO(package_bytes)
+        with zipfile.ZipFile(archive_buffer, "r") as archive:
+            entries = archive.infolist()
+            names = [entry.filename for entry in entries]
+
+            if (
+                len(entries) != 3
+                or len(names) != len(set(names))
+                or set(names) != MODEL_PACKAGE_FILES
+            ):
+                raise ValueError("Model package contains an invalid file layout.")
+
+            for entry in entries:
+                mode = entry.external_attr >> 16
+                if (
+                    entry.is_dir()
+                    or bool(entry.flag_bits & 0x1)
+                    or (stat.S_ISLNK(mode))
+                    or entry.file_size > MODEL_PACKAGE_MAX_BYTES
+                    or entry.compress_size > MODEL_PACKAGE_MAX_BYTES
+                    or (
+                        entry.file_size > 0
+                        and (
+                            entry.compress_size == 0
+                            or entry.file_size / entry.compress_size
+                            > MODEL_PACKAGE_MAX_RATIO
+                        )
+                    )
+                ):
+                    raise ValueError("Model package contains an unsafe archive entry.")
+
+            total_size = sum(entry.file_size for entry in entries)
+            if total_size > MODEL_PACKAGE_MAX_BYTES:
+                raise ValueError("Model package expands beyond the allowed size.")
+
+            bad_file = archive.testzip()
+            if bad_file is not None:
+                raise ValueError("Model package failed its ZIP integrity check.")
+
+            metadata_bytes = archive.read("metadata.json")
+            model_bytes = archive.read("model.joblib")
+            signature_bytes = archive.read("signature.json")
+
+    except (zipfile.BadZipFile, OSError, RuntimeError) as exc:
+        raise ValueError("The uploaded file is not a valid model package.") from exc
+
+    try:
+        metadata = json.loads(
+            metadata_bytes.decode("utf-8"),
+            parse_constant=lambda value: (_ for _ in ()).throw(
+                ValueError("Invalid JSON numeric value.")
+            ),
+        )
+        signature = json.loads(signature_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        raise ValueError("Model package metadata or signature is invalid.") from exc
+
+    if not isinstance(metadata, dict) or not isinstance(signature, dict):
+        raise ValueError("Model package metadata or signature is invalid.")
+
+    expected_keys = {
+        "package_version",
+        "model_id",
+        "algorithm",
+        "task",
+        "target_column",
+        "dataset_filename",
+        "metrics",
+        "model_sha256",
+    }
+    if set(metadata) != expected_keys:
+        raise ValueError("Model package metadata fields are invalid.")
+
+    if (
+        set(signature) != {"algorithm", "value"}
+        or metadata["package_version"] != MODEL_PACKAGE_VERSION
+        or not isinstance(metadata["task"], str)
+        or metadata["task"] not in {"classification", "regression"}
+        or not isinstance(metadata["model_id"], str)
+        or not isinstance(metadata["algorithm"], str)
+        or metadata["algorithm"] not in MODEL_PACKAGE_ALGORITHMS.get(
+            metadata["task"], set()
+        )
+        or not isinstance(metadata["target_column"], str)
+        or not metadata["target_column"].strip()
+        or (
+            metadata["dataset_filename"] is not None
+            and not isinstance(metadata["dataset_filename"], str)
+        )
+        or not isinstance(metadata["metrics"], dict)
+        or not isinstance(metadata["model_sha256"], str)
+        or len(metadata["model_sha256"]) != 64
+        or signature.get("algorithm") != "HMAC-SHA256"
+        or not isinstance(signature.get("value"), str)
+    ):
+        raise ValueError("Model package metadata fields are invalid.")
+
+    try:
+        UUID(metadata["model_id"])
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise ValueError("Model package model ID is invalid.") from exc
+
+    try:
+        json.dumps(metadata["metrics"], allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Model package metrics are invalid.") from exc
+
+    actual_digest = hashlib.sha256(model_bytes).hexdigest()
+    if not hmac.compare_digest(actual_digest, metadata["model_sha256"]):
+        raise ValueError("Model package artifact integrity check failed.")
+
+    expected_signature = _package_signature(
+        metadata,
+        _get_model_package_signing_key(),
+    )
+    if not hmac.compare_digest(expected_signature, signature["value"]):
+        raise ValueError("Model package signature is invalid or untrusted.")
+
+    return metadata, model_bytes
+
+
+def import_model_package(owner_id: str, package_bytes: bytes) -> dict:
+    """Verify and import a trusted package into the current user's account."""
+    if not isinstance(owner_id, str) or not owner_id.strip():
+        raise ValueError("A valid model owner is required.")
+
+    metadata, model_bytes = _read_model_package(package_bytes)
+
+    # Critical trust boundary: never deserialize before digest and HMAC checks.
+    try:
+        artifact = joblib.load(io.BytesIO(model_bytes))
+    except Exception as exc:
+        raise ValueError("The signed model artifact could not be loaded.") from exc
+
+    if not isinstance(artifact, dict):
+        raise ValueError("The signed model artifact is invalid.")
+
+    feature_columns = artifact.get("feature_columns")
+    model = artifact.get("model")
+
+    if (
+        artifact.get("model_id") != metadata["model_id"]
+        or artifact.get("task") != metadata["task"]
+        or artifact.get("target_column") != metadata["target_column"]
+        or not isinstance(feature_columns, list)
+        or not feature_columns
+        or any(
+            not isinstance(column, str) or not column.strip()
+            for column in feature_columns
+        )
+        or len(feature_columns) != len(set(feature_columns))
+        or not callable(getattr(model, "predict", None))
+        or not isinstance(artifact.get("classes", []), list)
+    ):
+        raise ValueError("The signed model artifact does not match its metadata.")
+
+    imported_id = str(uuid4())
+    artifact["model_id"] = imported_id
+    artifact["dataset_id"] = None
+
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    storage_key = f"{imported_id}.joblib"
+    artifact_path = MODEL_DIR / storage_key
+    artifact_created = False
+
+    try:
+        joblib.dump(artifact, artifact_path)
+        artifact_created = True
+
+        with database_connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO models (
+                    id, owner_id, dataset_id, storage_key,
+                    algorithm, task, target_column, metrics_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    imported_id,
+                    owner_id,
+                    None,
+                    storage_key,
+                    metadata["algorithm"],
+                    metadata["task"],
+                    metadata["target_column"],
+                    json.dumps(metadata["metrics"], allow_nan=False),
+                ),
+            )
+    except Exception:
+        if artifact_created:
+            artifact_path.unlink(missing_ok=True)
+        raise
+
+    return {
+        "model_id": imported_id,
+        "dataset_id": None,
+        "algorithm": metadata["algorithm"],
+        "task": metadata["task"],
+        "target_column": metadata["target_column"],
+        "dataset_filename": metadata["dataset_filename"],
+        "metrics": metadata["metrics"],
+        "feature_columns": feature_columns,
     }
