@@ -74,6 +74,10 @@ function App() {
   const datasetLoadRequestRef = useRef(0)
   const distributionRequestRef = useRef(0)
   const datasetLibraryRequestRef = useRef(0)
+  const savedModelRequestRef = useRef(0)
+  const [savedModels, setSavedModels] = useState([])
+  const [savedModelsLoading, setSavedModelsLoading] = useState(false)
+  const [savedModelsError, setSavedModelsError] = useState('')
   const accountSessionRef = useRef(user?.id || null)
   const [datasetLibrary, setDatasetLibrary] = useState([])
   const [datasetLibraryLoading, setDatasetLibraryLoading] = useState(false)
@@ -192,6 +196,52 @@ function App() {
     }
 
     loadLibrary()
+
+    return () => {
+      active = false
+    }
+  }, [user?.id])
+
+  useEffect(() => {
+    let active = true
+    const requestId = ++savedModelRequestRef.current
+
+    if (!user?.id) {
+      return () => {
+        active = false
+      }
+    }
+
+    async function loadSavedModels() {
+      setSavedModels([])
+      setSavedModelsLoading(true)
+      setSavedModelsError('')
+
+      try {
+        const response = await apiFetch(`${API_BASE}/models`)
+        const result = await response.json().catch(() => ({}))
+
+        if (!response.ok) {
+          throw new Error(result.detail || 'Could not load your saved models.')
+        }
+
+        if (active && requestId === savedModelRequestRef.current) {
+          setSavedModels(Array.isArray(result.models) ? result.models : [])
+        }
+      } catch (modelError) {
+        if (active && requestId === savedModelRequestRef.current) {
+          setSavedModelsError(
+            modelError.message || 'Could not load your saved models.',
+          )
+        }
+      } finally {
+        if (active && requestId === savedModelRequestRef.current) {
+          setSavedModelsLoading(false)
+        }
+      }
+    }
+
+    loadSavedModels()
 
     return () => {
       active = false
@@ -497,6 +547,37 @@ function App() {
     } finally {
       if (requestId === datasetLibraryRequestRef.current) {
         setDatasetLibraryLoading(false)
+      }
+    }
+  }
+
+  async function refreshSavedModels() {
+    if (!user?.id) return
+
+    const requestId = ++savedModelRequestRef.current
+    setSavedModelsLoading(true)
+    setSavedModelsError('')
+
+    try {
+      const response = await apiFetch(`${API_BASE}/models`)
+      const result = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(result.detail || 'Could not refresh your saved models.')
+      }
+
+      if (requestId === savedModelRequestRef.current) {
+        setSavedModels(Array.isArray(result.models) ? result.models : [])
+      }
+    } catch (modelError) {
+      if (requestId === savedModelRequestRef.current) {
+        setSavedModelsError(
+          modelError.message || 'Could not refresh your saved models.',
+        )
+      }
+    } finally {
+      if (requestId === savedModelRequestRef.current) {
+        setSavedModelsLoading(false)
       }
     }
   }
@@ -896,6 +977,7 @@ function App() {
   const navigation = [
     { label: 'Overview', icon: LayoutDashboard },
     { label: 'Datasets', icon: Database },
+    { label: 'Saved Models', icon: BrainCircuit },
     { label: 'Analytics', icon: BarChart3 },
   ]
 
@@ -967,6 +1049,9 @@ function App() {
               <span>{label}</span>
               {label === 'Datasets' && datasetLibrary.length > 0 && (
                 <span className="nav-count">{datasetLibrary.length}</span>
+              )}
+              {label === 'Saved Models' && savedModels.length > 0 && (
+                <span className="nav-count">{savedModels.length}</span>
               )}
             </button>
           ))}
@@ -1047,13 +1132,23 @@ function App() {
           <section className="page-heading">
             <div>
               <div className="eyebrow"><span /> YOUR DATA, MADE CLEAR</div>
-              <h1>{activeNav === 'Datasets' ? 'Your datasets' : activeNav === 'Analytics' ? 'Analytics' : 'Good to see you.'}</h1>
+              <h1>
+                {activeNav === 'Datasets'
+                  ? 'Your datasets'
+                  : activeNav === 'Saved Models'
+                    ? 'Saved models'
+                    : activeNav === 'Analytics'
+                      ? 'Analytics'
+                      : 'Good to see you.'}
+              </h1>
               <p>
                 {activeNav === 'Datasets'
                   ? 'Manage and explore your uploaded data.'
-                  : activeNav === 'Analytics'
-                    ? 'Explore patterns and understand your data.'
-                    : 'Turn raw data into meaningful insights.'}
+                  : activeNav === 'Saved Models'
+                    ? 'Review your trained models and their performance.'
+                    : activeNav === 'Analytics'
+                      ? 'Explore patterns and understand your data.'
+                      : 'Turn raw data into meaningful insights.'}
               </p>
             </div>
             <button
@@ -1191,6 +1286,155 @@ function App() {
                   >
                     <Upload size={16} />
                     Upload dataset
+                  </button>
+                </div>
+              )}
+            </section>
+          ) : activeNav === 'Saved Models' ? (
+            <section className="saved-models-library">
+              <div className="dataset-library-heading">
+                <div>
+                  <h2>Your model library</h2>
+                  <p>Models trained in your workspace, with their saved evaluation metrics.</p>
+                </div>
+                <button
+                  className="secondary-button"
+                  type="button"
+                  onClick={refreshSavedModels}
+                  disabled={savedModelsLoading}
+                >
+                  {savedModelsLoading
+                    ? <LoaderCircle className="spin" size={16} />
+                    : <RefreshCw size={16} />}
+                  Refresh
+                </button>
+              </div>
+
+              {savedModelsError && (
+                <div className="dataset-library-error" role="alert">
+                  <AlertCircle size={17} />
+                  <span>{savedModelsError}</span>
+                  <button type="button" onClick={refreshSavedModels}>
+                    Try again
+                  </button>
+                </div>
+              )}
+
+              {savedModelsLoading && savedModels.length === 0 ? (
+                <div className="dataset-library-empty" role="status">
+                  <LoaderCircle className="spin" size={25} />
+                  <strong>Loading your saved models...</strong>
+                  <span>Fetching models saved to your account.</span>
+                </div>
+              ) : savedModels.length > 0 ? (
+                <div className="saved-models-grid">
+                  {savedModels.map((model) => {
+                    const metrics =
+                      model.metrics && typeof model.metrics === 'object'
+                        ? Object.entries(model.metrics).filter(
+                            ([, value]) =>
+                              typeof value === 'number' && Number.isFinite(value),
+                          )
+                        : []
+
+                    return (
+                      <article className="saved-model-card" key={model.model_id}>
+                        <div className="saved-model-card-top">
+                          <div className="saved-model-icon">
+                            <BrainCircuit size={21} />
+                          </div>
+                          <span className="dataset-library-type">
+                            {model.task === 'classification'
+                              ? 'CLASSIFICATION'
+                              : model.task === 'regression'
+                                ? 'REGRESSION'
+                                : String(model.task || 'MODEL').toUpperCase()}
+                          </span>
+                        </div>
+
+                        <h3 title={model.algorithm || 'Saved model'}>
+                          {model.algorithm || 'Saved model'}
+                        </h3>
+
+                        <div className="saved-model-details">
+                          <div>
+                            <span>Dataset</span>
+                            <strong title={model.dataset_filename || model.dataset_id}>
+                              {model.dataset_filename || 'Dataset unavailable'}
+                            </strong>
+                          </div>
+                          <div>
+                            <span>Target column</span>
+                            <strong title={model.target_column || 'Not available'}>
+                              {model.target_column || 'Not available'}
+                            </strong>
+                          </div>
+                        </div>
+
+                        <div className="saved-model-metrics">
+                          <div className="saved-model-metrics-heading">
+                            <strong>Evaluation metrics</strong>
+                            <span>{metrics.length} available</span>
+                          </div>
+
+                          {metrics.length > 0 ? (
+                            <div className="saved-model-metrics-grid">
+                              {metrics.map(([name, value]) => {
+                                const isRate = [
+                                  'accuracy',
+                                  'f1_weighted',
+                                  'precision',
+                                  'recall',
+                                ].includes(name.toLowerCase())
+
+                                return (
+                                  <div className="saved-model-metric" key={name}>
+                                    <span>{name.replaceAll('_', ' ')}</span>
+                                    <strong>
+                                      {isRate
+                                        ? `${(value * 100).toFixed(1)}%`
+                                        : value.toFixed(3)}
+                                    </strong>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          ) : (
+                            <p className="saved-model-no-metrics">
+                              No numeric evaluation metrics are available.
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="saved-model-footer">
+                          <span title={model.model_id}>
+                            ID {String(model.model_id || '').slice(0, 8)}
+                          </span>
+                          <span>
+                            {model.created_at &&
+                            !Number.isNaN(Date.parse(model.created_at))
+                              ? new Date(model.created_at).toLocaleDateString()
+                              : 'Saved model'}
+                          </span>
+                        </div>
+                      </article>
+                    )
+                  })}
+                </div>
+              ) : (
+                <div className="dataset-library-empty">
+                  <div className="dataset-library-empty-icon">
+                    <BrainCircuit size={25} />
+                  </div>
+                  <strong>No saved models yet</strong>
+                  <span>Train a model from one of your datasets and it will appear here.</span>
+                  <button
+                    className="primary-button"
+                    type="button"
+                    onClick={() => setActiveNav('Datasets')}
+                  >
+                    <Database size={16} />
+                    Explore datasets
                   </button>
                 </div>
               )}

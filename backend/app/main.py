@@ -37,6 +37,7 @@ from backend.app.services.cleaning_service import (
 from backend.app.services.ml_service import (
     ModelArtifactError,
     ModelPredictionError,
+    list_models,
     predict_model,
     train_model,
 )
@@ -474,6 +475,11 @@ def train_dataset_model(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/models")
+def get_saved_models(user: dict = Depends(get_current_user)):
+    return {"models": list_models(owner_id=user["id"])}
 
 
 @app.post("/models/{model_id}/predict")

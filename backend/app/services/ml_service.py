@@ -503,3 +503,56 @@ def predict_model(
         "classes": artifact.get("classes", []),
     }
 
+
+def list_models(owner_id: str) -> list[dict]:
+    """Return saved model metadata belonging only to one account."""
+    if not isinstance(owner_id, str) or not owner_id.strip():
+        raise ValueError("A valid model owner is required.")
+
+    with database_connection() as connection:
+        records = connection.execute(
+            """
+            SELECT
+                m.id AS model_id,
+                m.dataset_id,
+                d.original_filename AS dataset_filename,
+                m.algorithm,
+                m.task,
+                m.target_column,
+                m.metrics_json,
+                m.created_at
+            FROM models AS m
+            LEFT JOIN datasets AS d
+                ON d.id = m.dataset_id
+                AND d.owner_id = m.owner_id
+            WHERE m.owner_id = ?
+            ORDER BY m.created_at DESC, m.id DESC
+            """,
+            (owner_id,),
+        ).fetchall()
+
+    models = []
+    for record in records:
+        try:
+            metrics = (
+                json.loads(record["metrics_json"])
+                if record["metrics_json"]
+                else None
+            )
+        except (TypeError, ValueError):
+            metrics = None
+
+        models.append(
+            {
+                "model_id": record["model_id"],
+                "dataset_id": record["dataset_id"],
+                "dataset_filename": record["dataset_filename"],
+                "algorithm": record["algorithm"],
+                "task": record["task"],
+                "target_column": record["target_column"],
+                "metrics": metrics,
+                "created_at": record["created_at"],
+            }
+        )
+
+    return models

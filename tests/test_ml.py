@@ -751,3 +751,83 @@ def test_classification_returns_confusion_matrix(
         assert 0 <= item["f1_score"] <= 1
         assert 0 <= item["precision"] <= 1
         assert 0 <= item["recall"] <= 1
+
+
+def test_model_list_requires_authentication(client):
+    response = client.get("/models")
+
+    assert response.status_code == 401
+
+
+def test_model_list_is_empty_for_new_account(authenticated_client):
+    response = authenticated_client.get("/models")
+
+    assert response.status_code == 200
+    assert response.json() == {"models": []}
+
+
+def test_model_list_returns_safe_metadata(
+    authenticated_client, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(ml_service, "MODEL_DIR", tmp_path / "models")
+
+    dataframe = pd.DataFrame(
+        {
+            "feature": list(range(30)),
+            "target": ["yes", "no"] * 15,
+        }
+    )
+    dataset_id = upload_dataframe(authenticated_client, dataframe)
+
+    training_response = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "target", "task": "classification"},
+    )
+    assert training_response.status_code == 200, training_response.text
+
+    response = authenticated_client.get("/models")
+    assert response.status_code == 200
+
+    models = response.json()["models"]
+    assert len(models) == 1
+
+    model = models[0]
+    assert model["model_id"] == training_response.json()["model_id"]
+    assert model["dataset_id"] == dataset_id
+    assert model["dataset_filename"]
+    assert model["task"] == "classification"
+    assert model["target_column"] == "target"
+    assert isinstance(model["metrics"], dict)
+
+    assert "storage_key" not in model
+    assert "path" not in model
+    assert "artifact_path" not in model
+
+
+def test_model_list_is_isolated_between_accounts(
+    authenticated_client, other_authenticated_client, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(ml_service, "MODEL_DIR", tmp_path / "models")
+
+    dataframe = pd.DataFrame(
+        {
+            "feature": list(range(30)),
+            "target": ["yes", "no"] * 15,
+        }
+    )
+    dataset_id = upload_dataframe(authenticated_client, dataframe)
+
+    training_response = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "target", "task": "classification"},
+    )
+    assert training_response.status_code == 200, training_response.text
+
+    owner_response = authenticated_client.get("/models")
+    other_response = other_authenticated_client.get("/models")
+
+    assert owner_response.status_code == 200
+    assert len(owner_response.json()["models"]) == 1
+
+    assert other_response.status_code == 200
+    assert other_response.json() == {"models": []}
