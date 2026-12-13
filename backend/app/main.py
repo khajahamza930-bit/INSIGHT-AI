@@ -3,8 +3,10 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
@@ -108,6 +110,47 @@ COOKIE_SECURE = os.environ.get(
     "false",
 ).strip().lower() in {"1", "true", "yes"}
 
+COOKIE_SAMESITE = os.environ.get(
+    "INSIGHT_AI_COOKIE_SAMESITE",
+    "lax",
+).strip().lower()
+
+if COOKIE_SAMESITE not in {"lax", "strict", "none"}:
+    raise RuntimeError(
+        "INSIGHT_AI_COOKIE_SAMESITE must be lax, strict, or none."
+    )
+
+if COOKIE_SAMESITE == "none" and not COOKIE_SECURE:
+    raise RuntimeError(
+        "SameSite=None requires INSIGHT_AI_COOKIE_SECURE=true."
+    )
+
+_default_origins = (
+    "http://localhost:5173,http://127.0.0.1:5173"
+)
+CORS_ORIGINS = [
+    origin.strip().rstrip("/")
+    for origin in os.environ.get(
+        "INSIGHT_AI_CORS_ORIGINS",
+        _default_origins,
+    ).split(",")
+    if origin.strip()
+]
+
+for origin in CORS_ORIGINS:
+    parsed = urlsplit(origin)
+    if (
+        origin == "*"
+        or parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise RuntimeError(
+            f"Invalid INSIGHT_AI_CORS_ORIGINS entry: {origin!r}"
+        )
+
 SESSION_COOKIE_NAME = "insight_session"
 CSRF_COOKIE_NAME = "insight_csrf"
 
@@ -117,6 +160,14 @@ app = FastAPI(
     description="Intelligent Data Analysis and Prediction Platform",
     version="0.1.0",
     lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Accept", "Content-Type", "X-CSRF-Token"],
 )
 
 
@@ -129,7 +180,7 @@ def _set_auth_cookies(response: Response, session: dict) -> None:
         max_age=max_age,
         httponly=True,
         secure=COOKIE_SECURE,
-        samesite="lax",
+        samesite=COOKIE_SAMESITE,
         path="/",
     )
 
@@ -139,7 +190,7 @@ def _set_auth_cookies(response: Response, session: dict) -> None:
         max_age=max_age,
         httponly=False,
         secure=COOKIE_SECURE,
-        samesite="lax",
+        samesite=COOKIE_SAMESITE,
         path="/",
     )
 
@@ -152,14 +203,14 @@ def _clear_auth_cookies(response: Response) -> None:
         path="/",
         secure=COOKIE_SECURE,
         httponly=True,
-        samesite="lax",
+        samesite=COOKIE_SAMESITE,
     )
     response.delete_cookie(
         key=CSRF_COOKIE_NAME,
         path="/",
         secure=COOKIE_SECURE,
         httponly=False,
-        samesite="lax",
+        samesite=COOKIE_SAMESITE,
     )
     response.headers["Cache-Control"] = "no-store"
 

@@ -31,12 +31,11 @@ from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
 
-from backend.app.database import database_connection
+from backend.app.database import DATA_DIR, database_connection
 from backend.app.services.dataset_service import load_dataset
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-MODEL_DIR = PROJECT_ROOT / "data" / "models"
+MODEL_DIR = DATA_DIR / "models"
 
 
 class ModelArtifactError(RuntimeError):
@@ -906,7 +905,7 @@ def _get_model_package_signing_key() -> bytes:
             )
         return key
 
-    key_path = PROJECT_ROOT / "data" / "model_signing.key"
+    key_path = DATA_DIR / "model_signing.key"
     key_path.parent.mkdir(parents=True, exist_ok=True)
 
     try:

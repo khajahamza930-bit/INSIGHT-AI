@@ -9,10 +9,16 @@ from typing import Iterator
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DATA_DIR = Path(
+    os.environ.get(
+        "INSIGHT_AI_DATA_DIR",
+        str(PROJECT_ROOT / "data"),
+    )
+).expanduser()
 DATABASE_PATH = Path(
     os.environ.get(
         "INSIGHT_AI_DB_PATH",
-        str(PROJECT_ROOT / "data" / "insight.db"),
+        str(DATA_DIR / "insight.db"),
     )
 ).expanduser()
 

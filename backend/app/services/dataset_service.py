@@ -7,11 +7,10 @@ from uuid import UUID, uuid4
 
 import pandas as pd
 
-from backend.app.database import database_connection
+from backend.app.database import DATA_DIR, database_connection
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
-UPLOAD_DIR = PROJECT_ROOT / "data" / "uploads"
+UPLOAD_DIR = DATA_DIR / "uploads"
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_XLSX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
 MAX_XLSX_ARCHIVE_ENTRIES = 10_000
