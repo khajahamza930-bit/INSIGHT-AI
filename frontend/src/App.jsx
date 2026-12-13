@@ -31,6 +31,15 @@ import DataCleaningStudio from './DataCleaningStudio.jsx'
 
 import AuthScreen from './AuthScreen.jsx'
 import './App.css'
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts'
 
 const API_BASE = import.meta.env.VITE_API_URL || ''
 
@@ -78,6 +87,23 @@ function App() {
   const [savedModels, setSavedModels] = useState([])
   const [savedModelsLoading, setSavedModelsLoading] = useState(false)
   const [savedModelsError, setSavedModelsError] = useState('')
+  const [selectedModelIds, setSelectedModelIds] = useState([])
+  const [modelComparison, setModelComparison] = useState(null)
+  const [comparisonLoading, setComparisonLoading] = useState(false)
+  const [comparisonError, setComparisonError] = useState('')
+
+  const selectedModels = savedModels.filter((model) =>
+    selectedModelIds.includes(model.model_id),
+  )
+  const comparisonCompatible =
+    selectedModels.length >= 2 &&
+    selectedModels.length <= 4 &&
+    selectedModels.every(
+      (model) =>
+        model.dataset_id === selectedModels[0].dataset_id &&
+        model.target_column === selectedModels[0].target_column &&
+        model.task === selectedModels[0].task,
+    )
   const accountSessionRef = useRef(user?.id || null)
   const [datasetLibrary, setDatasetLibrary] = useState([])
   const [datasetLibraryLoading, setDatasetLibraryLoading] = useState(false)
@@ -581,6 +607,73 @@ function App() {
         setSavedModelsLoading(false)
       }
     }
+  }
+
+  function toggleModelSelection(model) {
+    const modelId = model.model_id
+    const alreadySelected = selectedModelIds.includes(modelId)
+
+    if (alreadySelected) {
+      setSelectedModelIds((current) =>
+        current.filter((id) => id !== modelId),
+      )
+      setModelComparison(null)
+      setComparisonError('')
+      return
+    }
+
+    if (selectedModelIds.length >= 4) return
+
+    const firstSelected = selectedModels[0]
+    if (
+      firstSelected &&
+      (
+        model.dataset_id !== firstSelected.dataset_id ||
+        model.target_column !== firstSelected.target_column ||
+        model.task !== firstSelected.task
+      )
+    ) {
+      return
+    }
+
+    setSelectedModelIds((current) => [...current, modelId])
+    setModelComparison(null)
+    setComparisonError('')
+  }
+
+  async function handleCompareModels() {
+    if (!comparisonCompatible || comparisonLoading) return
+
+    setComparisonLoading(true)
+    setComparisonError('')
+    setModelComparison(null)
+
+    try {
+      const response = await apiFetch(`${API_BASE}/models/compare`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model_ids: selectedModelIds }),
+      })
+      const result = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(result.detail || 'Could not compare the selected models.')
+      }
+
+      setModelComparison(result)
+    } catch (error) {
+      setComparisonError(
+        error.message || 'Could not compare the selected models.',
+      )
+    } finally {
+      setComparisonLoading(false)
+    }
+  }
+
+  function clearModelSelection() {
+    setSelectedModelIds([])
+    setModelComparison(null)
+    setComparisonError('')
   }
 
   async function handleUpload(selectedFile) {
@@ -1312,6 +1405,163 @@ function App() {
                 </button>
               </div>
 
+              <section className="model-comparison-toolbar" aria-label="Model comparison selection">
+                <div>
+                  <strong>Compare saved models</strong>
+                  <span>
+                    {selectedModelIds.length} of 4 selected
+                    {selectedModels.length > 0
+                      ? ` | ${selectedModels[0].task} | ${selectedModels[0].target_column}`
+                      : ' Select models trained on the same dataset and target'}
+                  </span>
+                </div>
+                <div className="model-comparison-actions">
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    onClick={clearModelSelection}
+                    disabled={selectedModelIds.length === 0 || comparisonLoading}
+                  >
+                    Clear
+                  </button>
+                  <button
+                    className="primary-button"
+                    type="button"
+                    onClick={handleCompareModels}
+                    disabled={!comparisonCompatible || comparisonLoading}
+                  >
+                    {comparisonLoading
+                      ? <LoaderCircle className="spin" size={16} />
+                      : <BarChart3 size={16} />}
+                    {comparisonLoading ? 'Comparing...' : 'Compare models'}
+                  </button>
+                </div>
+              </section>
+
+              {comparisonError && (
+                <div className="dataset-library-error" role="alert">
+                  <AlertCircle size={17} />
+                  <span>{comparisonError}</span>
+                </div>
+              )}
+
+              {modelComparison && (
+                <section className="model-comparison-panel" aria-label="Model comparison results">
+                  <div className="model-comparison-heading">
+                    <div>
+                      <span className="model-comparison-eyebrow">COMPARISON RESULTS</span>
+                      <h3>{modelComparison.dataset_filename || 'Selected dataset'}</h3>
+                      <p>
+                        Target: {modelComparison.target_column} | {modelComparison.task}
+                      </p>
+                    </div>
+                    <button
+                      className="secondary-button"
+                      type="button"
+                      onClick={() => setModelComparison(null)}
+                    >
+                      Close results
+                    </button>
+                  </div>
+
+                  <div className="model-comparison-chart-grid">
+                    {(modelComparison.task === 'classification'
+                      ? [
+                          { key: 'accuracy', label: 'Accuracy', suffix: '%', multiplier: 100 },
+                          { key: 'f1_weighted', label: 'Weighted F1', suffix: '%', multiplier: 100 },
+                        ]
+                      : [
+                          { key: 'mae', label: 'Mean Absolute Error', suffix: '', multiplier: 1 },
+                          { key: 'rmse', label: 'Root Mean Squared Error', suffix: '', multiplier: 1 },
+                          { key: 'r2', label: 'R-squared Score', suffix: '', multiplier: 1 },
+                        ]
+                    ).map((metric) => {
+                      const chartData = modelComparison.models.map((model) => ({
+                        name: model.algorithm || 'Model',
+                        value: model.metrics[metric.key] * metric.multiplier,
+                      }))
+
+                      return (
+                        <article className="model-comparison-chart-card" key={metric.key}>
+                          <div className="model-comparison-chart-title">
+                            <strong>{metric.label}</strong>
+                            <span>
+                              {['mae', 'rmse'].includes(metric.key)
+                                ? 'Lower is better'
+                                : 'Higher is better'}
+                            </span>
+                          </div>
+                          <div className="model-comparison-chart">
+                            <ResponsiveContainer width="100%" height="100%">
+                              <BarChart data={chartData} margin={{ top: 8, right: 8, left: -18, bottom: 8 }}>
+                                <CartesianGrid stroke="#26394b" strokeDasharray="3 3" />
+                                <XAxis
+                                  dataKey="name"
+                                  tick={{ fill: '#9aabbd', fontSize: 10 }}
+                                  axisLine={{ stroke: '#34495c' }}
+                                  tickLine={false}
+                                />
+                                <YAxis
+                                  tick={{ fill: '#8193a7', fontSize: 10 }}
+                                  axisLine={false}
+                                  tickLine={false}
+                                />
+                                <Tooltip
+                                  contentStyle={{
+                                    background: '#101e2d',
+                                    border: '1px solid #31534f',
+                                    borderRadius: 8,
+                                    color: '#e8f0f7',
+                                  }}
+                                  formatter={(value) => [
+                                    `${Number(value).toFixed(3)}${metric.suffix}`,
+                                    metric.label,
+                                  ]}
+                                />
+                                <Bar dataKey="value" fill="#78d8c8" radius={[5, 5, 0, 0]} />
+                              </BarChart>
+                            </ResponsiveContainer>
+                          </div>
+                        </article>
+                      )
+                    })}
+                  </div>
+
+                  <div className="model-comparison-table-wrap">
+                    <table className="model-comparison-table">
+                      <thead>
+                        <tr>
+                          <th>Algorithm</th>
+                          {(modelComparison.task === 'classification'
+                            ? ['accuracy', 'f1_weighted']
+                            : ['mae', 'rmse', 'r2']
+                          ).map((metric) => (
+                            <th key={metric}>{metric.replaceAll('_', ' ')}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {modelComparison.models.map((model) => (
+                          <tr key={model.model_id}>
+                            <td>{model.algorithm || 'Saved model'}</td>
+                            {(modelComparison.task === 'classification'
+                              ? ['accuracy', 'f1_weighted']
+                              : ['mae', 'rmse', 'r2']
+                            ).map((metric) => (
+                              <td key={metric}>
+                                {['accuracy', 'f1_weighted'].includes(metric)
+                                  ? `${(model.metrics[metric] * 100).toFixed(2)}%`
+                                  : model.metrics[metric].toFixed(4)}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+
               {savedModelsError && (
                 <div className="dataset-library-error" role="alert">
                   <AlertCircle size={17} />
@@ -1353,6 +1603,31 @@ function App() {
                                 : String(model.task || 'MODEL').toUpperCase()}
                           </span>
                         </div>
+
+                        <button
+                          className={`model-selection-button ${
+                            selectedModelIds.includes(model.model_id) ? 'selected' : ''
+                          }`}
+                          type="button"
+                          aria-pressed={selectedModelIds.includes(model.model_id)}
+                          disabled={
+                            !selectedModelIds.includes(model.model_id) &&
+                            (
+                              selectedModelIds.length >= 4 ||
+                              (
+                                selectedModels.length > 0 &&
+                                (
+                                  model.dataset_id !== selectedModels[0].dataset_id ||
+                                  model.target_column !== selectedModels[0].target_column ||
+                                  model.task !== selectedModels[0].task
+                                )
+                              )
+                            )
+                          }
+                          onClick={() => toggleModelSelection(model)}
+                        >
+                          {selectedModelIds.includes(model.model_id) ? 'Selected' : 'Select to compare'}
+                        </button>
 
                         <h3 title={model.algorithm || 'Saved model'}>
                           {model.algorithm || 'Saved model'}
