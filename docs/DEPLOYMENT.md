@@ -49,6 +49,18 @@ Configure these variables in the hosting platform's environment settings:
 - INSIGHT_AI_COOKIE_SAMESITE: none for cross-site frontend/backend deployments.
 - INSIGHT_AI_MODEL_SIGNING_KEY: private signing secret of at least 32 bytes.
 
+- INSIGHT_AI_AUTH_LOGIN_LIMIT: maximum login attempts per client IP (default 10).
+- INSIGHT_AI_AUTH_LOGIN_WINDOW_SECONDS: login rate-limit window in seconds (default 900).
+- INSIGHT_AI_AUTH_REGISTER_LIMIT: maximum registration attempts per client IP (default 5).
+- INSIGHT_AI_AUTH_REGISTER_WINDOW_SECONDS: registration rate-limit window in seconds (default 3600).
+
+Authentication rate limits are stored in SQLite and use fixed time windows.
+They are suitable for a single backend instance. The application does not
+currently trust X-Forwarded-For. Behind a reverse proxy, configure trusted
+client-IP handling before relying on per-client rate limits; otherwise,
+visitors may share the proxy's IP-based limit. Do not trust arbitrary forwarded
+headers from untrusted clients.
+
 Do not commit real secrets or production environment files.
 The .env.example file is a template; environment variables are not automatically loaded from it.
 

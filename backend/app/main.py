@@ -11,6 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from backend.app.database import initialize_database
+from backend.app.services.auth_rate_limit_service import consume_auth_attempt
 from backend.app.services.auth_service import (
     DEFAULT_SESSION_DURATION,
     authenticate_user,
@@ -251,11 +252,30 @@ def _require_csrf(request: Request, user: dict) -> None:
         )
 
 
+
+
+def _enforce_auth_rate_limit(scope: str, http_request: Request) -> None:
+    client_ip = (
+        http_request.client.host
+        if http_request.client is not None
+        else "unknown"
+    )
+    retry_after = consume_auth_attempt(scope, client_ip)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many authentication attempts. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
 @app.post("/auth/register", status_code=201)
 def register(
     request: AuthRequest,
     response: Response,
+    http_request: Request,
 ):
+    _enforce_auth_rate_limit("register", http_request)
     try:
         user = create_user(
             email=request.email,
@@ -284,7 +304,9 @@ def register(
 def login(
     request: AuthRequest,
     response: Response,
+    http_request: Request,
 ):
+    _enforce_auth_rate_limit("login", http_request)
     try:
         user = authenticate_user(
             email=request.email,
