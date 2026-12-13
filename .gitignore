@@ -9,6 +9,7 @@ venv/
 # Environment
 .env
 .env.*
+!.env.example
 
 # Frontend
 node_modules/
@@ -33,3 +34,6 @@ Thumbs.db
 
 # Local maintenance backups
 backups/
+
+# Local model-package signing secret
+data/model_signing.key

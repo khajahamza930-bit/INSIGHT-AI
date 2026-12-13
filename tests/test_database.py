@@ -368,7 +368,7 @@ def test_v1_migration_preserves_existing_records_and_creates_backup(tmp_path):
             "SELECT version FROM schema_info WHERE id = 1"
         ).fetchone()["version"]
 
-        assert version == 3
+        assert version == 4
 
         assert connection.execute(
             "SELECT email FROM users WHERE id = 'user-1'"
@@ -402,7 +402,7 @@ def test_v1_migration_preserves_existing_records_and_creates_backup(tmp_path):
         ).fetchall() == []
 
     backups = sorted(tmp_path.glob("insight.db.backup-*"))
-    assert len(backups) == 2
+    assert len(backups) == 3
 
     backup_versions = set()
 
@@ -419,7 +419,7 @@ def test_v1_migration_preserves_existing_records_and_creates_backup(tmp_path):
         assert backup_integrity == "ok"
         backup_versions.add(backup_version)
 
-    assert backup_versions == {1, 2}
+    assert backup_versions == {1, 2, 3}
 
 
 def test_v1_migration_rejects_cross_owner_model_and_rolls_back(tmp_path):
@@ -510,7 +510,7 @@ def test_v2_migration_preserves_records_and_creates_backup(tmp_path):
             "SELECT version FROM schema_info WHERE id = 1"
         ).fetchone()["version"]
 
-        assert version == 3
+        assert version == 4
 
         columns = {
             row["name"]
@@ -545,7 +545,7 @@ def test_v2_migration_preserves_records_and_creates_backup(tmp_path):
         ).fetchall() == []
 
     backups = sorted(tmp_path.glob("insight.db.backup-*"))
-    assert len(backups) == 2
+    assert len(backups) == 3
 
     backup_versions = []
     for backup_path in backups:
@@ -560,7 +560,7 @@ def test_v2_migration_preserves_records_and_creates_backup(tmp_path):
         ).fetchone()[0] == "ok"
         backup_connection.close()
 
-    assert set(backup_versions) == {1, 2}
+    assert set(backup_versions) == {1, 2, 3}
 
 
 def test_v2_migration_refuses_existing_csrf_column(tmp_path):
@@ -585,6 +585,65 @@ def test_v2_migration_refuses_existing_csrf_column(tmp_path):
             "PRAGMA integrity_check"
         ).fetchone()[0] == "ok"
 
+def test_v3_migration_adds_rate_limit_table_and_creates_backup(tmp_path):
+    database_path = tmp_path / "insight.db"
+    initialize_database(database_path)
+
+    with database_connection(database_path) as connection:
+        connection.execute(
+            """
+            INSERT INTO users (id, email, password_hash)
+            VALUES (?, ?, ?)
+            """,
+            ("user-v3", "v3@example.test", "test-password-hash"),
+        )
+        connection.execute("DROP TABLE auth_rate_limits")
+        connection.execute(
+            "UPDATE schema_info SET version = 3 WHERE id = 1"
+        )
+
+    initialize_database(database_path)
+
+    with database_connection(database_path) as connection:
+        version = connection.execute(
+            "SELECT version FROM schema_info WHERE id = 1"
+        ).fetchone()["version"]
+
+        tables = {
+            row["name"]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+
+        user = connection.execute(
+            "SELECT email FROM users WHERE id = 'user-v3'"
+        ).fetchone()
+
+        assert version == 4
+        assert "auth_rate_limits" in tables
+        assert user["email"] == "v3@example.test"
+        assert connection.execute(
+            "PRAGMA integrity_check"
+        ).fetchone()[0] == "ok"
+        assert connection.execute(
+            "PRAGMA foreign_key_check"
+        ).fetchall() == []
+
+    backups = list(tmp_path.glob("insight.db.backup-*"))
+    assert len(backups) == 1
+
+    backup_connection = sqlite3.connect(backups[0])
+    try:
+        assert backup_connection.execute(
+            "SELECT version FROM schema_info WHERE id = 1"
+        ).fetchone()[0] == 3
+        assert backup_connection.execute(
+            "PRAGMA integrity_check"
+        ).fetchone()[0] == "ok"
+    finally:
+        backup_connection.close()
+
 def test_fresh_database_includes_csrf_session_column(tmp_path):
     database_path = tmp_path / "fresh.db"
 
@@ -602,7 +661,7 @@ def test_fresh_database_includes_csrf_session_column(tmp_path):
             ).fetchall()
         }
 
-        assert version == SCHEMA_VERSION == 3
+        assert version == SCHEMA_VERSION == 4
         assert "csrf_token_hash" in columns
         assert connection.execute(
             "PRAGMA integrity_check"

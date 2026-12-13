@@ -157,3 +157,33 @@ def test_logout_revokes_session_and_clears_cookies(client):
     assert response.status_code == status.HTTP_204_NO_CONTENT
     assert "insight_session=" in response.headers.get("set-cookie", "")
     assert client.get("/auth/me").status_code == status.HTTP_401_UNAUTHORIZED
+
+
+def test_cors_allows_configured_local_frontend_origin(client):
+    response = client.options(
+        "/health",
+        headers={
+            "Origin": "http://localhost:5173",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "content-type",
+        },
+    )
+
+    assert response.status_code == status.HTTP_200_OK
+    assert response.headers["access-control-allow-origin"] == (
+        "http://localhost:5173"
+    )
+    assert response.headers["access-control-allow-credentials"] == "true"
+
+
+def test_cors_rejects_untrusted_frontend_origin(client):
+    response = client.options(
+        "/health",
+        headers={
+            "Origin": "https://untrusted.example",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert "access-control-allow-origin" not in response.headers

@@ -3,12 +3,15 @@ import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
 from backend.app.database import initialize_database
+from backend.app.services.auth_rate_limit_service import consume_auth_attempt
 from backend.app.services.auth_service import (
     DEFAULT_SESSION_DURATION,
     authenticate_user,
@@ -35,8 +38,14 @@ from backend.app.services.cleaning_service import (
     preview_cleaning,
 )
 from backend.app.services.ml_service import (
+    MODEL_PACKAGE_MAX_BYTES,
     ModelArtifactError,
     ModelPredictionError,
+    compare_models,
+    export_model_package,
+    get_model_export,
+    get_model_metadata,
+    import_model_package,
     list_models,
     predict_model,
     train_model,
@@ -51,10 +60,20 @@ class AuthRequest(BaseModel):
 class TrainingRequest(BaseModel):
     target_column: str
     task: Literal["auto", "classification", "regression"] = "auto"
+    algorithm: Literal[
+        "random_forest",
+        "decision_tree",
+        "logistic_regression",
+        "linear_regression",
+    ] = "random_forest"
 
 
 class PredictionRequest(BaseModel):
     rows: list[dict] = Field(min_length=1, max_length=1000)
+
+
+class ModelComparisonRequest(BaseModel):
+    model_ids: list[str] = Field(min_length=2, max_length=4)
 
 
 class MissingValueOperation(BaseModel):
@@ -92,6 +111,47 @@ COOKIE_SECURE = os.environ.get(
     "false",
 ).strip().lower() in {"1", "true", "yes"}
 
+COOKIE_SAMESITE = os.environ.get(
+    "INSIGHT_AI_COOKIE_SAMESITE",
+    "lax",
+).strip().lower()
+
+if COOKIE_SAMESITE not in {"lax", "strict", "none"}:
+    raise RuntimeError(
+        "INSIGHT_AI_COOKIE_SAMESITE must be lax, strict, or none."
+    )
+
+if COOKIE_SAMESITE == "none" and not COOKIE_SECURE:
+    raise RuntimeError(
+        "SameSite=None requires INSIGHT_AI_COOKIE_SECURE=true."
+    )
+
+_default_origins = (
+    "http://localhost:5173,http://127.0.0.1:5173"
+)
+CORS_ORIGINS = [
+    origin.strip().rstrip("/")
+    for origin in os.environ.get(
+        "INSIGHT_AI_CORS_ORIGINS",
+        _default_origins,
+    ).split(",")
+    if origin.strip()
+]
+
+for origin in CORS_ORIGINS:
+    parsed = urlsplit(origin)
+    if (
+        origin == "*"
+        or parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise RuntimeError(
+            f"Invalid INSIGHT_AI_CORS_ORIGINS entry: {origin!r}"
+        )
+
 SESSION_COOKIE_NAME = "insight_session"
 CSRF_COOKIE_NAME = "insight_csrf"
 
@@ -101,6 +161,14 @@ app = FastAPI(
     description="Intelligent Data Analysis and Prediction Platform",
     version="0.1.0",
     lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ORIGINS,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Accept", "Content-Type", "X-CSRF-Token"],
 )
 
 
@@ -113,7 +181,7 @@ def _set_auth_cookies(response: Response, session: dict) -> None:
         max_age=max_age,
         httponly=True,
         secure=COOKIE_SECURE,
-        samesite="lax",
+        samesite=COOKIE_SAMESITE,
         path="/",
     )
 
@@ -123,7 +191,7 @@ def _set_auth_cookies(response: Response, session: dict) -> None:
         max_age=max_age,
         httponly=False,
         secure=COOKIE_SECURE,
-        samesite="lax",
+        samesite=COOKIE_SAMESITE,
         path="/",
     )
 
@@ -136,14 +204,14 @@ def _clear_auth_cookies(response: Response) -> None:
         path="/",
         secure=COOKIE_SECURE,
         httponly=True,
-        samesite="lax",
+        samesite=COOKIE_SAMESITE,
     )
     response.delete_cookie(
         key=CSRF_COOKIE_NAME,
         path="/",
         secure=COOKIE_SECURE,
         httponly=False,
-        samesite="lax",
+        samesite=COOKIE_SAMESITE,
     )
     response.headers["Cache-Control"] = "no-store"
 
@@ -184,11 +252,30 @@ def _require_csrf(request: Request, user: dict) -> None:
         )
 
 
+
+
+def _enforce_auth_rate_limit(scope: str, http_request: Request) -> None:
+    client_ip = (
+        http_request.client.host
+        if http_request.client is not None
+        else "unknown"
+    )
+    retry_after = consume_auth_attempt(scope, client_ip)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many authentication attempts. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
 @app.post("/auth/register", status_code=201)
 def register(
     request: AuthRequest,
     response: Response,
+    http_request: Request,
 ):
+    _enforce_auth_rate_limit("register", http_request)
     try:
         user = create_user(
             email=request.email,
@@ -217,7 +304,9 @@ def register(
 def login(
     request: AuthRequest,
     response: Response,
+    http_request: Request,
 ):
+    _enforce_auth_rate_limit("login", http_request)
     try:
         user = authenticate_user(
             email=request.email,
@@ -470,6 +559,7 @@ def train_dataset_model(
             target_column=request.target_column,
             owner_id=user["id"],
             task=request.task,
+            algorithm=request.algorithm,
         )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -480,6 +570,126 @@ def train_dataset_model(
 @app.get("/models")
 def get_saved_models(user: dict = Depends(get_current_user)):
     return {"models": list_models(owner_id=user["id"])}
+
+
+@app.get("/models/{model_id}/download")
+def download_saved_model(
+    model_id: str,
+    user: dict = Depends(get_current_user),
+):
+    try:
+        export = get_model_export(
+            owner_id=user["id"],
+            model_id=model_id,
+        )
+        return FileResponse(
+            path=export["path"],
+            media_type="application/octet-stream",
+            filename=export["filename"],
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/models/{model_id}/export")
+def export_saved_model_metadata(
+    model_id: str,
+    user: dict = Depends(get_current_user),
+):
+    try:
+        metadata = get_model_metadata(
+            owner_id=user["id"],
+            model_id=model_id,
+        )
+        return JSONResponse(
+            content=metadata,
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="model-{metadata["model_id"]}.json"'
+                )
+            },
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/models/{model_id}/package")
+def download_model_package(
+    model_id: str,
+    user: dict = Depends(get_current_user),
+):
+    try:
+        package = export_model_package(
+            owner_id=user["id"],
+            model_id=model_id,
+        )
+        return Response(
+            content=package["content"],
+            media_type="application/octet-stream",
+            headers={
+                "Content-Disposition": (
+                    f'attachment; filename="{package["filename"]}"'
+                )
+            },
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/models/import")
+async def import_saved_model(
+    http_request: Request,
+    file: UploadFile = File(...),
+    user: dict = Depends(get_current_user),
+):
+    try:
+        _require_csrf(http_request, user)
+
+        if not (file.filename or "").lower().endswith(".insightmodel"):
+            raise HTTPException(
+                status_code=400,
+                detail="Only .insightmodel files are accepted.",
+            )
+
+        content = await file.read(MODEL_PACKAGE_MAX_BYTES + 1)
+        if len(content) > MODEL_PACKAGE_MAX_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Model package exceeds the 100 MB upload limit.",
+            )
+
+        try:
+            return import_model_package(
+                owner_id=user["id"],
+                package_bytes=content,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        await file.close()
+
+
+@app.post("/models/compare")
+def compare_saved_models(
+    http_request: Request,
+    request: ModelComparisonRequest,
+    user: dict = Depends(get_current_user),
+):
+    _require_csrf(http_request, user)
+
+    try:
+        return compare_models(
+            owner_id=user["id"],
+            model_ids=request.model_ids,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.post("/models/{model_id}/predict")

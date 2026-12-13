@@ -10,6 +10,8 @@ import {
   ChevronDown,
   CircleHelp,
   Database,
+  Download,
+  FileJson,
   FileSpreadsheet,
   LayoutDashboard,
   LoaderCircle,
@@ -31,6 +33,7 @@ import DataCleaningStudio from './DataCleaningStudio.jsx'
 
 import AuthScreen from './AuthScreen.jsx'
 import './App.css'
+
 
 const API_BASE = import.meta.env.VITE_API_URL || ''
 
@@ -63,6 +66,8 @@ async function apiFetch(url, options = {}) {
 }
 
 const DistributionChart = lazy(() => import('./DistributionChart.jsx'))
+const ModelComparisonCharts = lazy(() => import('./ModelComparisonCharts.jsx'))
+const FeatureImportanceChart = lazy(() => import('./FeatureImportanceChart.jsx'))
 
 function App() {
   const PREVIEW_PAGE_SIZE = 20
@@ -71,6 +76,7 @@ function App() {
   const [authNotice, setAuthNotice] = useState('')
   const [authBusy, setAuthBusy] = useState(false)
   const fileInputRef = useRef(null)
+  const modelPackageInputRef = useRef(null)
   const datasetLoadRequestRef = useRef(0)
   const distributionRequestRef = useRef(0)
   const datasetLibraryRequestRef = useRef(0)
@@ -78,6 +84,105 @@ function App() {
   const [savedModels, setSavedModels] = useState([])
   const [savedModelsLoading, setSavedModelsLoading] = useState(false)
   const [savedModelsError, setSavedModelsError] = useState('')
+  const [modelDownloadBusy, setModelDownloadBusy] = useState('')
+  const [modelImportBusy, setModelImportBusy] = useState(false)
+  const [modelImportNotice, setModelImportNotice] = useState('')
+  const [selectedModelIds, setSelectedModelIds] = useState([])
+  const [modelComparison, setModelComparison] = useState(null)
+  const [comparisonLoading, setComparisonLoading] = useState(false)
+  const [comparisonError, setComparisonError] = useState('')
+  const [experimentSearch, setExperimentSearch] = useState('')
+  const [experimentTaskFilter, setExperimentTaskFilter] = useState('all')
+  const [experimentAlgorithmFilter, setExperimentAlgorithmFilter] = useState('all')
+  const [experimentSort, setExperimentSort] = useState('newest')
+
+  const selectedModels = savedModels.filter((model) =>
+    selectedModelIds.includes(model.model_id),
+  )
+  const comparisonCompatible =
+    selectedModels.length >= 2 &&
+    selectedModels.length <= 4 &&
+    selectedModels.every(
+      (model) =>
+        model.dataset_id === selectedModels[0].dataset_id &&
+        model.target_column === selectedModels[0].target_column &&
+        model.task === selectedModels[0].task,
+    )
+  const bestModelIds = useMemo(() => {
+    const groups = new Map()
+
+    savedModels.forEach((model) => {
+      const metricName =
+        model.task === 'classification'
+          ? 'accuracy'
+          : model.task === 'regression'
+            ? 'r2'
+            : null
+      const score = metricName ? model.metrics?.[metricName] : null
+
+      if (!Number.isFinite(score)) return
+
+      const groupKey = [
+        model.dataset_id,
+        model.target_column,
+        model.task,
+      ].join('::')
+
+      const current = groups.get(groupKey)
+      if (!current || score > current.score) {
+        groups.set(groupKey, { model_id: model.model_id, score })
+      }
+    })
+
+    return new Set(
+      [...groups.values()].map((entry) => entry.model_id),
+    )
+  }, [savedModels])
+
+  const experimentAlgorithms = useMemo(
+    () => [...new Set(savedModels.map((model) => model.algorithm).filter(Boolean))].sort(),
+    [savedModels],
+  )
+
+  const visibleModels = useMemo(() => {
+    const query = experimentSearch.trim().toLowerCase()
+
+    const filtered = savedModels.filter((model) => {
+      const searchableText = [
+        model.algorithm,
+        model.dataset_filename,
+        model.target_column,
+      ].filter(Boolean).join(' ').toLowerCase()
+
+      return (
+        (!query || searchableText.includes(query)) &&
+        (experimentTaskFilter === 'all' || model.task === experimentTaskFilter) &&
+        (experimentAlgorithmFilter === 'all' ||
+          model.algorithm === experimentAlgorithmFilter)
+      )
+    })
+
+    return [...filtered].sort((a, b) => {
+      if (experimentSort === 'oldest') {
+        return Date.parse(a.created_at || 0) - Date.parse(b.created_at || 0)
+      }
+      if (experimentSort === 'best') {
+        const aIsBest = bestModelIds.has(a.model_id)
+        const bIsBest = bestModelIds.has(b.model_id)
+
+        if (aIsBest !== bIsBest) return aIsBest ? -1 : 1
+      }
+      return Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0)
+    })
+  }, [
+    savedModels,
+    experimentSearch,
+    experimentTaskFilter,
+    experimentAlgorithmFilter,
+    experimentSort,
+    bestModelIds,
+  ])
+
   const accountSessionRef = useRef(user?.id || null)
   const [datasetLibrary, setDatasetLibrary] = useState([])
   const [datasetLibraryLoading, setDatasetLibraryLoading] = useState(false)
@@ -103,6 +208,7 @@ function App() {
   const [mobileMenu, setMobileMenu] = useState(false)
   const [targetColumn, setTargetColumn] = useState('')
   const [trainingTask, setTrainingTask] = useState('auto')
+  const [trainingAlgorithm, setTrainingAlgorithm] = useState('random_forest')
   const [training, setTraining] = useState(false)
   const [trainingError, setTrainingError] = useState('')
   const [modelResult, setModelResult] = useState(null)
@@ -582,6 +688,163 @@ function App() {
     }
   }
 
+  function toggleModelSelection(model) {
+    const modelId = model.model_id
+    const alreadySelected = selectedModelIds.includes(modelId)
+
+    if (alreadySelected) {
+      setSelectedModelIds((current) =>
+        current.filter((id) => id !== modelId),
+      )
+      setModelComparison(null)
+      setComparisonError('')
+      return
+    }
+
+    if (selectedModelIds.length >= 4) return
+
+    const firstSelected = selectedModels[0]
+    if (
+      firstSelected &&
+      (
+        model.dataset_id !== firstSelected.dataset_id ||
+        model.target_column !== firstSelected.target_column ||
+        model.task !== firstSelected.task
+      )
+    ) {
+      return
+    }
+
+    setSelectedModelIds((current) => [...current, modelId])
+    setModelComparison(null)
+    setComparisonError('')
+  }
+
+  async function handleModelDownload(modelId, format) {
+    if (!modelId || modelDownloadBusy) return
+
+    const actionKey = `${modelId}:${format}`
+    setModelDownloadBusy(actionKey)
+    setSavedModelsError('')
+
+    try {
+      const endpoint = format === 'joblib'
+        ? 'download'
+        : format === 'package'
+          ? 'package'
+          : 'export'
+      const response = await apiFetch(
+        `${API_BASE}/models/${encodeURIComponent(modelId)}/${endpoint}`,
+      )
+
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}))
+        throw new Error(
+          result.detail || `Could not download ${format.toUpperCase()} file.`,
+        )
+      }
+
+      const blob = await response.blob()
+      const objectUrl = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+
+      link.href = objectUrl
+      link.download = format === 'joblib'
+        ? `insight-ai-model-${modelId}.joblib`
+        : format === 'package'
+          ? `insight-ai-model-${modelId}.insightmodel`
+          : `insight-ai-model-${modelId}.json`
+
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+    } catch (downloadError) {
+      setSavedModelsError(
+        downloadError.message || 'The model download failed.',
+      )
+    } finally {
+      setModelDownloadBusy('')
+    }
+  }
+
+  async function handleModelPackageImport(event) {
+    const file = event.target.files?.[0]
+    if (!file) return
+
+    setModelImportNotice('')
+    setSavedModelsError('')
+
+    if (!file.name.toLowerCase().endsWith('.insightmodel')) {
+      setSavedModelsError('Only .insightmodel files are accepted.')
+      event.target.value = ''
+      return
+    }
+
+    const formData = new FormData()
+    formData.append('file', file)
+    setModelImportBusy(true)
+
+    try {
+      const response = await apiFetch(`${API_BASE}/models/import`, {
+        method: 'POST',
+        body: formData,
+      })
+      const result = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(result.detail || 'Could not restore this model package.')
+      }
+
+      await refreshSavedModels()
+      setSelectedModelIds([])
+      setModelImportNotice(
+        `Model restored successfully. New model ID: ${result.model_id || 'available in your library'}.`,
+      )
+    } catch (importError) {
+      setSavedModelsError(importError.message || 'Model import failed.')
+    } finally {
+      setModelImportBusy(false)
+      event.target.value = ''
+    }
+  }
+
+  async function handleCompareModels() {
+    if (!comparisonCompatible || comparisonLoading) return
+
+    setComparisonLoading(true)
+    setComparisonError('')
+    setModelComparison(null)
+
+    try {
+      const response = await apiFetch(`${API_BASE}/models/compare`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model_ids: selectedModelIds }),
+      })
+      const result = await response.json().catch(() => ({}))
+
+      if (!response.ok) {
+        throw new Error(result.detail || 'Could not compare the selected models.')
+      }
+
+      setModelComparison(result)
+    } catch (error) {
+      setComparisonError(
+        error.message || 'Could not compare the selected models.',
+      )
+    } finally {
+      setComparisonLoading(false)
+    }
+  }
+
+  function clearModelSelection() {
+    setSelectedModelIds([])
+    setModelComparison(null)
+    setComparisonError('')
+  }
+
   async function handleUpload(selectedFile) {
     if (!selectedFile || !user?.id) return
 
@@ -846,6 +1109,7 @@ function App() {
           body: JSON.stringify({
             target_column: targetColumn,
             task: trainingTask,
+            algorithm: trainingAlgorithm,
           }),
         },
       )
@@ -1297,18 +1561,209 @@ function App() {
                   <h2>Your model library</h2>
                   <p>Models trained in your workspace, with their saved evaluation metrics.</p>
                 </div>
-                <button
-                  className="secondary-button"
-                  type="button"
-                  onClick={refreshSavedModels}
-                  disabled={savedModelsLoading}
-                >
-                  {savedModelsLoading
-                    ? <LoaderCircle className="spin" size={16} />
-                    : <RefreshCw size={16} />}
-                  Refresh
-                </button>
+                <div className="model-library-heading-actions">
+                  <input
+                    ref={modelPackageInputRef}
+                    className="visually-hidden"
+                    type="file"
+                    accept=".insightmodel,application/octet-stream"
+                    onChange={handleModelPackageImport}
+                    tabIndex={-1}
+                  />
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    onClick={() => modelPackageInputRef.current?.click()}
+                    disabled={modelImportBusy}
+                  >
+                    {modelImportBusy
+                      ? <LoaderCircle className="spin" size={16} />
+                      : <Upload size={16} />}
+                    {modelImportBusy ? 'Restoring...' : 'Import Model'}
+                  </button>
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    onClick={refreshSavedModels}
+                    disabled={savedModelsLoading}
+                  >
+                    {savedModelsLoading
+                      ? <LoaderCircle className="spin" size={16} />
+                      : <RefreshCw size={16} />}
+                    Refresh
+                  </button>
+                </div>
               </div>
+
+              {modelImportNotice && (
+                <p className="model-import-notice" role="status">
+                  <CheckCircle2 size={15} />
+                  {modelImportNotice}
+                </p>
+              )}
+
+              <section className="experiment-summary" aria-label="Experiment summary">
+                <article>
+                  <span>Total training runs</span>
+                  <strong>{savedModels.length}</strong>
+                </article>
+                <article>
+                  <span>Classification runs</span>
+                  <strong>{savedModels.filter((model) => model.task === 'classification').length}</strong>
+                </article>
+                <article>
+                  <span>Regression runs</span>
+                  <strong>{savedModels.filter((model) => model.task === 'regression').length}</strong>
+                </article>
+              </section>
+
+              <section className="experiment-controls" aria-label="Experiment history filters">
+                <label className="experiment-search">
+                  <span>Search experiments</span>
+                  <input
+                    type="search"
+                    value={experimentSearch}
+                    onChange={(event) => setExperimentSearch(event.target.value)}
+                    placeholder="Search algorithm, dataset, or target..."
+                  />
+                </label>
+                <label>
+                  <span>Task</span>
+                  <select
+                    value={experimentTaskFilter}
+                    onChange={(event) => setExperimentTaskFilter(event.target.value)}
+                  >
+                    <option value="all">All tasks</option>
+                    <option value="classification">Classification</option>
+                    <option value="regression">Regression</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Algorithm</span>
+                  <select
+                    value={experimentAlgorithmFilter}
+                    onChange={(event) => setExperimentAlgorithmFilter(event.target.value)}
+                  >
+                    <option value="all">All algorithms</option>
+                    {experimentAlgorithms.map((algorithm) => (
+                      <option value={algorithm} key={algorithm}>{algorithm.replaceAll('_', ' ')}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  <span>Sort by</span>
+                  <select
+                    value={experimentSort}
+                    onChange={(event) => setExperimentSort(event.target.value)}
+                  >
+                    <option value="newest">Newest first</option>
+                    <option value="oldest">Oldest first</option>
+                    <option value="best">Best runs first</option>
+                  </select>
+                </label>
+              </section>
+
+              <p className="experiment-results-count">
+                Showing {visibleModels.length} of {savedModels.length} training runs
+              </p>
+
+              <section className="model-comparison-toolbar" aria-label="Model comparison selection">
+                <div>
+                  <strong>Compare saved models</strong>
+                  <span>
+                    {selectedModelIds.length} of 4 selected
+                    {selectedModels.length > 0
+                      ? ` | ${selectedModels[0].task} | ${selectedModels[0].target_column}`
+                      : ' Select models trained on the same dataset and target'}
+                  </span>
+                </div>
+                <div className="model-comparison-actions">
+                  <button
+                    className="secondary-button"
+                    type="button"
+                    onClick={clearModelSelection}
+                    disabled={selectedModelIds.length === 0 || comparisonLoading}
+                  >
+                    Clear
+                  </button>
+                  <button
+                    className="primary-button"
+                    type="button"
+                    onClick={handleCompareModels}
+                    disabled={!comparisonCompatible || comparisonLoading}
+                  >
+                    {comparisonLoading
+                      ? <LoaderCircle className="spin" size={16} />
+                      : <BarChart3 size={16} />}
+                    {comparisonLoading ? 'Comparing...' : 'Compare models'}
+                  </button>
+                </div>
+              </section>
+
+              {comparisonError && (
+                <div className="dataset-library-error" role="alert">
+                  <AlertCircle size={17} />
+                  <span>{comparisonError}</span>
+                </div>
+              )}
+
+              {modelComparison && (
+                <section className="model-comparison-panel" aria-label="Model comparison results">
+                  <div className="model-comparison-heading">
+                    <div>
+                      <span className="model-comparison-eyebrow">COMPARISON RESULTS</span>
+                      <h3>{modelComparison.dataset_filename || 'Selected dataset'}</h3>
+                      <p>
+                        Target: {modelComparison.target_column} | {modelComparison.task}
+                      </p>
+                    </div>
+                    <button
+                      className="secondary-button"
+                      type="button"
+                      onClick={() => setModelComparison(null)}
+                    >
+                      Close results
+                    </button>
+                  </div>
+
+                  <Suspense fallback={<div className="empty-chart">Loading comparison charts...</div>}>
+                    <ModelComparisonCharts modelComparison={modelComparison} />
+                  </Suspense>
+
+                  <div className="model-comparison-table-wrap">
+                    <table className="model-comparison-table">
+                      <thead>
+                        <tr>
+                          <th>Algorithm</th>
+                          {(modelComparison.task === 'classification'
+                            ? ['accuracy', 'f1_weighted']
+                            : ['mae', 'rmse', 'r2']
+                          ).map((metric) => (
+                            <th key={metric}>{metric.replaceAll('_', ' ')}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {modelComparison.models.map((model) => (
+                          <tr key={model.model_id}>
+                            <td>{model.algorithm || 'Saved model'}</td>
+                            {(modelComparison.task === 'classification'
+                              ? ['accuracy', 'f1_weighted']
+                              : ['mae', 'rmse', 'r2']
+                            ).map((metric) => (
+                              <td key={metric}>
+                                {['accuracy', 'f1_weighted'].includes(metric)
+                                  ? `${(model.metrics[metric] * 100).toFixed(2)}%`
+                                  : model.metrics[metric].toFixed(4)}
+                              </td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
 
               {savedModelsError && (
                 <div className="dataset-library-error" role="alert">
@@ -1326,9 +1781,9 @@ function App() {
                   <strong>Loading your saved models...</strong>
                   <span>Fetching models saved to your account.</span>
                 </div>
-              ) : savedModels.length > 0 ? (
+              ) : visibleModels.length > 0 ? (
                 <div className="saved-models-grid">
-                  {savedModels.map((model) => {
+                  {visibleModels.map((model) => {
                     const metrics =
                       model.metrics && typeof model.metrics === 'object'
                         ? Object.entries(model.metrics).filter(
@@ -1350,7 +1805,37 @@ function App() {
                                 ? 'REGRESSION'
                                 : String(model.task || 'MODEL').toUpperCase()}
                           </span>
+                          {bestModelIds.has(model.model_id) && (
+                            <span className="experiment-best-badge">
+                              BEST RUN
+                            </span>
+                          )}
                         </div>
+
+                        <button
+                          className={`model-selection-button ${
+                            selectedModelIds.includes(model.model_id) ? 'selected' : ''
+                          }`}
+                          type="button"
+                          aria-pressed={selectedModelIds.includes(model.model_id)}
+                          disabled={
+                            !selectedModelIds.includes(model.model_id) &&
+                            (
+                              selectedModelIds.length >= 4 ||
+                              (
+                                selectedModels.length > 0 &&
+                                (
+                                  model.dataset_id !== selectedModels[0].dataset_id ||
+                                  model.target_column !== selectedModels[0].target_column ||
+                                  model.task !== selectedModels[0].task
+                                )
+                              )
+                            )
+                          }
+                          onClick={() => toggleModelSelection(model)}
+                        >
+                          {selectedModelIds.includes(model.model_id) ? 'Selected' : 'Select to compare'}
+                        </button>
 
                         <h3 title={model.algorithm || 'Saved model'}>
                           {model.algorithm || 'Saved model'}
@@ -1417,6 +1902,48 @@ function App() {
                               : 'Saved model'}
                           </span>
                         </div>
+
+                        <div className="saved-model-download-actions">
+                          <button
+                            className="model-download-button"
+                            type="button"
+                            onClick={() => handleModelDownload(model.model_id, 'joblib')}
+                            disabled={Boolean(modelDownloadBusy)}
+                          >
+                            {modelDownloadBusy === `${model.model_id}:joblib` ? (
+                              <LoaderCircle className="spin" size={14} />
+                            ) : (
+                              <Download size={14} />
+                            )}
+                            Download model
+                          </button>
+                          <button
+                            className="model-download-button"
+                            type="button"
+                            onClick={() => handleModelDownload(model.model_id, 'json')}
+                            disabled={Boolean(modelDownloadBusy)}
+                          >
+                            {modelDownloadBusy === `${model.model_id}:json` ? (
+                              <LoaderCircle className="spin" size={14} />
+                            ) : (
+                              <FileJson size={14} />
+                            )}
+                            Export JSON
+                          </button>
+                          <button
+                            className="model-download-button"
+                            type="button"
+                            onClick={() => handleModelDownload(model.model_id, 'package')}
+                            disabled={Boolean(modelDownloadBusy)}
+                          >
+                            {modelDownloadBusy === `${model.model_id}:package` ? (
+                              <LoaderCircle className="spin" size={14} />
+                            ) : (
+                              <Download size={14} />
+                            )}
+                            Export Package
+                          </button>
+                        </div>
                       </article>
                     )
                   })}
@@ -1426,8 +1953,16 @@ function App() {
                   <div className="dataset-library-empty-icon">
                     <BrainCircuit size={25} />
                   </div>
-                  <strong>No saved models yet</strong>
-                  <span>Train a model from one of your datasets and it will appear here.</span>
+                  <strong>
+                    {savedModels.length === 0
+                      ? 'No saved models yet'
+                      : 'No experiments match these filters'}
+                  </strong>
+                  <span>
+                    {savedModels.length === 0
+                      ? 'Train a model from one of your datasets and it will appear here.'
+                      : 'Try changing your search or filter settings to see more training runs.'}
+                  </span>
                   <button
                     className="primary-button"
                     type="button"
@@ -1607,6 +2142,7 @@ function App() {
                       value={trainingTask}
                       onChange={(event) => {
                         setTrainingTask(event.target.value)
+                        setTrainingAlgorithm('random_forest')
                         setModelResult(null)
                         setPredictionResult(null)
                       }}
@@ -1615,6 +2151,35 @@ function App() {
                       <option value="auto">Automatic detection</option>
                       <option value="classification">Classification</option>
                       <option value="regression">Regression</option>
+                    </select>
+                  </label>
+
+                  <label className="ml-field">
+                    <span>Training algorithm</span>
+                    <small className="ml-field-help">
+                      Choose the learning algorithm for this training run.
+                    </small>
+                    <select
+                      value={trainingAlgorithm}
+                      onChange={(event) => {
+                        setTrainingAlgorithm(event.target.value)
+                        setModelResult(null)
+                        setPredictionResult(null)
+                      }}
+                      disabled={training}
+                    >
+                      <option value="random_forest">Random Forest</option>
+                      <option value="decision_tree">Decision Tree</option>
+                      {trainingTask !== 'regression' && (
+                        <option value="logistic_regression">
+                          Logistic Regression
+                        </option>
+                      )}
+                      {trainingTask !== 'classification' && (
+                        <option value="linear_regression">
+                          Linear Regression
+                        </option>
+                      )}
                     </select>
                   </label>
 
@@ -1728,7 +2293,15 @@ function App() {
                       </div>
                     )}
 
-                                        <MLPredictionPanel
+                                        {modelResult.feature_importance?.length > 0 && (
+                      <Suspense fallback={<div className="empty-chart">Loading feature importance...</div>}>
+                        <FeatureImportanceChart
+                          featureImportance={modelResult.feature_importance}
+                        />
+                      </Suspense>
+                    )}
+
+                    <MLPredictionPanel
                       modelResult={modelResult}
                       summary={summary}
                       predictionValues={predictionValues}

@@ -9,14 +9,20 @@ from typing import Iterator
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+DATA_DIR = Path(
+    os.environ.get(
+        "INSIGHT_AI_DATA_DIR",
+        str(PROJECT_ROOT / "data"),
+    )
+).expanduser()
 DATABASE_PATH = Path(
     os.environ.get(
         "INSIGHT_AI_DB_PATH",
-        str(PROJECT_ROOT / "data" / "insight.db"),
+        str(DATA_DIR / "insight.db"),
     )
 ).expanduser()
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 SCHEMA_STATEMENTS = (
@@ -101,6 +107,21 @@ SCHEMA_STATEMENTS = (
         FOREIGN KEY (dataset_id, owner_id)
             REFERENCES datasets(id, owner_id) ON DELETE RESTRICT
     )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS auth_rate_limits (
+        scope TEXT NOT NULL
+            CHECK (scope IN ('login', 'register')),
+        client_key TEXT NOT NULL,
+        window_start INTEGER NOT NULL,
+        request_count INTEGER NOT NULL
+            CHECK (request_count >= 0),
+        PRIMARY KEY (scope, client_key)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_auth_rate_limits_window_start
+    ON auth_rate_limits(window_start)
     """,
     """
     CREATE INDEX IF NOT EXISTS idx_sessions_user_id
@@ -459,6 +480,54 @@ def _migrate_v2_to_v3(
         )
 
 
+def _migrate_v3_to_v4(
+    connection: sqlite3.Connection,
+    database_path: Path,
+) -> None:
+    """Add persistent authentication rate-limit storage."""
+    existing_tables = {
+        row["name"]
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'"
+        ).fetchall()
+    }
+
+    if "auth_rate_limits" in existing_tables:
+        raise RuntimeError(
+            "The authentication rate-limit table already exists. "
+            "Refusing to modify an inconsistent schema."
+        )
+
+    _create_database_backup(connection, database_path)
+
+    try:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(
+            """
+            CREATE TABLE auth_rate_limits (
+                scope TEXT NOT NULL
+                    CHECK (scope IN ('login', 'register')),
+                client_key TEXT NOT NULL,
+                window_start INTEGER NOT NULL,
+                request_count INTEGER NOT NULL
+                    CHECK (request_count >= 0),
+                PRIMARY KEY (scope, client_key)
+            )
+            """
+        )
+        connection.execute(
+            """
+            UPDATE schema_info
+            SET version = 4,
+                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            WHERE id = 1
+            """
+        )
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+
 def initialize_database(
     db_path: str | Path | None = None,
 ) -> Path:
@@ -502,8 +571,12 @@ def initialize_database(
             if current_version == 1:
                 _migrate_v1_to_v2(connection, path)
                 _migrate_v2_to_v3(connection, path)
+                _migrate_v3_to_v4(connection, path)
             elif current_version == 2:
                 _migrate_v2_to_v3(connection, path)
+                _migrate_v3_to_v4(connection, path)
+            elif current_version == 3:
+                _migrate_v3_to_v4(connection, path)
             elif current_version != SCHEMA_VERSION:
                 raise RuntimeError(
                     f"Unsupported database schema version: "

@@ -1,6 +1,9 @@
 from io import BytesIO
+import json
+import zipfile
 
 import pandas as pd
+import pytest
 
 from backend.app.services import dataset_service, ml_service
 
@@ -831,3 +834,518 @@ def test_model_list_is_isolated_between_accounts(
 
     assert other_response.status_code == 200
     assert other_response.json() == {"models": []}
+
+
+
+def _create_comparable_models(client, monkeypatch, model_dir):
+    monkeypatch.setattr(ml_service, "MODEL_DIR", model_dir)
+    dataframe = pd.DataFrame(
+        {
+            "feature": list(range(40)),
+            "target": ["yes", "no"] * 20,
+            "other_target": ["no", "yes"] * 20,
+        }
+    )
+    dataset_id = upload_dataframe(client, dataframe)
+
+    first = client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "target", "task": "classification"},
+    )
+    second = client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "target", "task": "classification"},
+    )
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+    return dataset_id, first.json()["model_id"], second.json()["model_id"]
+
+
+def test_model_comparison_requires_authentication(client):
+    response = client.post(
+        "/models/compare",
+        json={"model_ids": ["00000000-0000-4000-8000-000000000001",
+                            "00000000-0000-4000-8000-000000000002"]},
+    )
+    assert response.status_code == 401
+
+
+def test_model_comparison_returns_metrics_for_compatible_models(
+    authenticated_client, tmp_path, monkeypatch
+):
+    dataset_id, first_id, second_id = _create_comparable_models(
+        authenticated_client, monkeypatch, tmp_path / "models"
+    )
+
+    response = authenticated_client.post(
+        "/models/compare",
+        json={"model_ids": [first_id, second_id]},
+    )
+    assert response.status_code == 200, response.text
+
+    result = response.json()
+    assert result["dataset_id"] == dataset_id
+    assert result["target_column"] == "target"
+    assert result["task"] == "classification"
+    assert [model["model_id"] for model in result["models"]] == [
+        first_id, second_id
+    ]
+    for model in result["models"]:
+        assert set(model["metrics"]) == {"accuracy", "f1_weighted"}
+        assert "storage_key" not in model
+        assert "path" not in model
+
+
+def test_model_comparison_rejects_duplicate_ids(
+    authenticated_client, tmp_path, monkeypatch
+):
+    _, first_id, _ = _create_comparable_models(
+        authenticated_client, monkeypatch, tmp_path / "models"
+    )
+    response = authenticated_client.post(
+        "/models/compare",
+        json={"model_ids": [first_id, first_id]},
+    )
+    assert response.status_code == 400
+
+
+def test_model_comparison_rejects_different_targets(
+    authenticated_client, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(ml_service, "MODEL_DIR", tmp_path / "models")
+    dataframe = pd.DataFrame(
+        {
+            "feature": list(range(40)),
+            "target": ["yes", "no"] * 20,
+            "other_target": ["no", "yes"] * 20,
+        }
+    )
+    dataset_id = upload_dataframe(authenticated_client, dataframe)
+
+    first = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "target", "task": "classification"},
+    )
+    second = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "other_target", "task": "classification"},
+    )
+    assert first.status_code == 200, first.text
+    assert second.status_code == 200, second.text
+
+    response = authenticated_client.post(
+        "/models/compare",
+        json={
+            "model_ids": [
+                first.json()["model_id"],
+                second.json()["model_id"],
+            ]
+        },
+    )
+    assert response.status_code == 400
+    assert "same dataset, target column and task" in response.json()["detail"]
+
+
+def test_model_comparison_isolated_between_accounts(
+    authenticated_client, other_authenticated_client, tmp_path, monkeypatch
+):
+    _, first_id, second_id = _create_comparable_models(
+        authenticated_client, monkeypatch, tmp_path / "models"
+    )
+
+    response = other_authenticated_client.post(
+        "/models/compare",
+        json={"model_ids": [first_id, second_id]},
+    )
+    assert response.status_code == 400
+    assert "unavailable" in response.json()["detail"]
+def test_prediction_handles_missing_feature_values(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    dataframe = pd.DataFrame({
+        "experience": [
+            float("nan") if index % 6 == 0 else index
+            for index in range(30)
+        ],
+        "department": [
+            None if index % 5 == 0
+            else ["AI", "Data"][index % 2]
+            for index in range(30)
+        ],
+        "salary": [30000 + index * 1500 for index in range(30)],
+    })
+
+    dataset_id = _prepare_prediction_test(
+        authenticated_client, monkeypatch, tmp_path, dataframe
+    )
+
+    training = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "salary", "task": "regression"},
+    )
+    assert training.status_code == 200, training.text
+
+    model_id = training.json()["model_id"]
+
+    response = authenticated_client.post(
+        f"/models/{model_id}/predict",
+        json={"rows": [{"experience": None, "department": None}]},
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["count"] == 1
+    assert len(result["predictions"]) == 1
+    assert result["predictions"][0] is not None
+
+
+
+@pytest.mark.parametrize(
+    ("task", "algorithm"),
+    [
+        ("classification", "random_forest"),
+        ("classification", "decision_tree"),
+        ("classification", "logistic_regression"),
+        ("regression", "random_forest"),
+        ("regression", "decision_tree"),
+        ("regression", "linear_regression"),
+    ],
+)
+def test_feature_importance_for_supported_algorithms(
+    authenticated_client,
+    tmp_path,
+    monkeypatch,
+    task,
+    algorithm,
+):
+    monkeypatch.setattr(ml_service, "MODEL_DIR", tmp_path / "models")
+
+    ages = list(range(40))
+    cities = ["Hyderabad", "Delhi"] * 20
+
+    if task == "classification":
+        dataframe = pd.DataFrame({
+            "age": ages,
+            "city": cities,
+            "purchased": ["yes" if age >= 20 else "no" for age in ages],
+        })
+        target_column = "purchased"
+    else:
+        dataframe = pd.DataFrame({
+            "age": ages,
+            "city": cities,
+            "salary": [
+                30000 + age * 1500 + (5000 if city == "Hyderabad" else 0)
+                for age, city in zip(ages, cities)
+            ],
+        })
+        target_column = "salary"
+
+    dataset_id = upload_dataframe(authenticated_client, dataframe)
+
+    response = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={
+            "target_column": target_column,
+            "task": task,
+            "algorithm": algorithm,
+        },
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    importance = result["feature_importance"]
+
+    assert isinstance(importance, list)
+    assert 1 <= len(importance) <= 15
+
+    percentages = []
+    scores = []
+
+    for item in importance:
+        assert set(item) == {"feature", "importance", "percentage"}
+        assert isinstance(item["feature"], str)
+        assert item["feature"]
+        assert item["importance"] >= 0
+        assert item["percentage"] >= 0
+        assert pd.notna(item["importance"])
+        assert pd.notna(item["percentage"])
+        scores.append(item["importance"])
+        percentages.append(item["percentage"])
+
+    assert scores == sorted(scores, reverse=True)
+    assert any(item["feature"].startswith("numeric__age") for item in importance)
+    assert any(item["feature"].startswith("categorical__city_") for item in importance)
+    assert sum(percentages) <= 100.1
+
+def _train_model_for_export(
+    authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    dataframe = pd.DataFrame({
+        "hours": list(range(20)),
+        "passed": [0, 1] * 10,
+    })
+    dataset_id = _prepare_prediction_test(
+        authenticated_client,
+        monkeypatch,
+        tmp_path,
+        dataframe,
+    )
+    response = authenticated_client.post(
+        f"/datasets/{dataset_id}/train",
+        json={"target_column": "passed", "task": "classification"},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["model_id"]
+
+
+def test_saved_model_artifact_download(authenticated_client, monkeypatch, tmp_path):
+    model_id = _train_model_for_export(
+        authenticated_client, monkeypatch, tmp_path
+    )
+    artifact_files = list(ml_service.MODEL_DIR.glob("*.joblib"))
+    assert len(artifact_files) == 1
+
+    response = authenticated_client.get(f"/models/{model_id}/download")
+
+    assert response.status_code == 200
+    assert response.content == artifact_files[0].read_bytes()
+    assert response.headers["content-disposition"].endswith(
+        f'model-{model_id}.joblib"'
+    )
+
+
+def test_saved_model_metadata_export(authenticated_client, monkeypatch, tmp_path):
+    model_id = _train_model_for_export(
+        authenticated_client, monkeypatch, tmp_path
+    )
+
+    response = authenticated_client.get(f"/models/{model_id}/export")
+
+    assert response.status_code == 200
+    metadata = response.json()
+    assert metadata["model_id"] == model_id
+    assert metadata["task"] == "classification"
+    assert metadata["target_column"] == "passed"
+    assert metadata["artifact_format"] == "joblib"
+    assert isinstance(metadata["metrics"], dict)
+    assert response.headers["content-disposition"].endswith(
+        f'model-{model_id}.json"'
+    )
+
+
+def test_metadata_export_works_when_model_artifact_is_missing(
+    authenticated_client, monkeypatch, tmp_path
+):
+    model_id = _train_model_for_export(
+        authenticated_client, monkeypatch, tmp_path
+    )
+    artifact_files = list(ml_service.MODEL_DIR.glob("*.joblib"))
+    assert len(artifact_files) == 1
+    artifact_files[0].unlink()
+
+    metadata_response = authenticated_client.get(
+        f"/models/{model_id}/export"
+    )
+    download_response = authenticated_client.get(
+        f"/models/{model_id}/download"
+    )
+
+    assert metadata_response.status_code == 200
+    assert metadata_response.json()["model_id"] == model_id
+    assert download_response.status_code == 404
+
+
+def test_another_account_cannot_download_or_export_model(
+    authenticated_client,
+    other_authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    model_id = _train_model_for_export(
+        authenticated_client, monkeypatch, tmp_path
+    )
+
+    download_response = other_authenticated_client.get(
+        f"/models/{model_id}/download"
+    )
+    export_response = other_authenticated_client.get(
+        f"/models/{model_id}/export"
+    )
+
+    assert download_response.status_code == 404
+    assert export_response.status_code == 404
+
+
+def test_model_download_rejects_invalid_id(authenticated_client):
+    response = authenticated_client.get("/models/not-a-valid-uuid/download")
+    assert response.status_code == 400
+
+def _configure_model_package_key(monkeypatch):
+    monkeypatch.setenv(
+        "INSIGHT_AI_MODEL_SIGNING_KEY",
+        "test-model-package-signing-key-32-bytes-minimum",
+    )
+
+
+def test_signed_model_package_round_trip(
+    authenticated_client, monkeypatch, tmp_path
+):
+    _configure_model_package_key(monkeypatch)
+    original_model_id = _train_model_for_export(
+        authenticated_client, monkeypatch, tmp_path
+    )
+
+    export_response = authenticated_client.get(
+        f"/models/{original_model_id}/package"
+    )
+    assert export_response.status_code == 200, export_response.text
+    assert export_response.content
+    assert export_response.headers["content-disposition"].endswith(
+        f'model-{original_model_id}.insightmodel"'
+    )
+
+    import_response = authenticated_client.post(
+        "/models/import",
+        files={
+            "file": (
+                "restored.insightmodel",
+                export_response.content,
+                "application/octet-stream",
+            )
+        },
+    )
+    assert import_response.status_code == 200, import_response.text
+
+    imported = import_response.json()
+    assert imported["model_id"] != original_model_id
+    assert imported["dataset_id"] is None
+    assert imported["algorithm"] == "RandomForestClassifier"
+    assert imported["task"] == "classification"
+    assert imported["target_column"] == "passed"
+    assert imported["dataset_filename"]
+    assert imported["feature_columns"]
+
+    models_response = authenticated_client.get("/models")
+    assert models_response.status_code == 200
+    model_ids = {
+        item["model_id"] for item in models_response.json()["models"]
+    }
+    assert original_model_id in model_ids
+    assert imported["model_id"] in model_ids
+
+
+def test_model_package_import_rejects_joblib_upload(authenticated_client):
+    response = authenticated_client.post(
+        "/models/import",
+        files={
+            "file": (
+                "model.joblib",
+                b"not-a-valid-model",
+                "application/octet-stream",
+            )
+        },
+    )
+
+    assert response.status_code == 400
+    assert ".insightmodel" in response.json()["detail"]
+
+
+def test_tampered_model_package_is_rejected_before_deserialization(
+    authenticated_client, monkeypatch, tmp_path
+):
+    _configure_model_package_key(monkeypatch)
+    model_id = _train_model_for_export(
+        authenticated_client, monkeypatch, tmp_path
+    )
+
+    export_response = authenticated_client.get(
+        f"/models/{model_id}/package"
+    )
+    assert export_response.status_code == 200, export_response.text
+
+    source_entries = {}
+    with zipfile.ZipFile(BytesIO(export_response.content), "r") as archive:
+        for name in archive.namelist():
+            source_entries[name] = archive.read(name)
+
+    model_bytes = bytearray(source_entries["model.joblib"])
+    assert model_bytes
+    model_bytes[0] ^= 0x01
+    source_entries["model.joblib"] = bytes(model_bytes)
+
+    tampered_buffer = BytesIO()
+    with zipfile.ZipFile(tampered_buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in source_entries.items():
+            archive.writestr(name, content)
+
+    def fail_if_deserialized(*args, **kwargs):
+        raise AssertionError("joblib.load must not run for a tampered package")
+
+    monkeypatch.setattr(ml_service.joblib, "load", fail_if_deserialized)
+
+    response = authenticated_client.post(
+        "/models/import",
+        files={
+            "file": (
+                "tampered.insightmodel",
+                tampered_buffer.getvalue(),
+                "application/octet-stream",
+            )
+        },
+    )
+
+    assert response.status_code == 400
+    assert "integrity" in response.json()["detail"].lower()
+
+
+def test_another_account_can_import_package_without_access_to_original(
+    authenticated_client,
+    other_authenticated_client,
+    monkeypatch,
+    tmp_path,
+):
+    _configure_model_package_key(monkeypatch)
+    original_model_id = _train_model_for_export(
+        authenticated_client, monkeypatch, tmp_path
+    )
+
+    export_response = authenticated_client.get(
+        f"/models/{original_model_id}/package"
+    )
+    assert export_response.status_code == 200, export_response.text
+
+    import_response = other_authenticated_client.post(
+        "/models/import",
+        files={
+            "file": (
+                "shared-model.insightmodel",
+                export_response.content,
+                "application/octet-stream",
+            )
+        },
+    )
+    assert import_response.status_code == 200, import_response.text
+    imported_model_id = import_response.json()["model_id"]
+
+    other_models = other_authenticated_client.get("/models").json()["models"]
+    assert imported_model_id in {
+        item["model_id"] for item in other_models
+    }
+    assert original_model_id not in {
+        item["model_id"] for item in other_models
+    }
+
+    original_access = other_authenticated_client.get(
+        f"/models/{original_model_id}/package"
+    )
+    assert original_access.status_code == 404
+
+    imported_access = authenticated_client.get(
+        f"/models/{imported_model_id}/package"
+    )
+    assert imported_access.status_code == 404
