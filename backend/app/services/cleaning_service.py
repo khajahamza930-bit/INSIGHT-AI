@@ -5,6 +5,7 @@ import pandas as pd
 
 from backend.app.services.dataset_service import (
     get_dataset_path,
+    get_dataset_record,
     load_dataset,
     save_dataframe,
 )
@@ -342,11 +343,12 @@ def clean_dataset(dataset_id: str, operations: dict, owner_id: str) -> dict:
     original = load_dataset(dataset_id, owner_id)
     cleaned = _apply_operations(original, operations)
 
-    source_path = get_dataset_path(dataset_id, owner_id)
-    extension = source_path.suffix.lower()
+    source_record = get_dataset_record(dataset_id, owner_id)
+    source_filename = Path(source_record["original_filename"])
+    extension = source_filename.suffix.lower()
 
     saved_dataset = save_dataframe(
-        f"cleaned_{source_path.stem}{extension}",
+        f"cleaned_{source_filename.stem}{extension}",
         cleaned,
         owner_id,
     )

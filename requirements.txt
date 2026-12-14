@@ -11,3 +11,4 @@ httpx
 openpyxl
 argon2-cffi
 psycopg[binary]>=3.2,<4
+boto3>=1.44,<2

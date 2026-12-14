@@ -33,6 +33,7 @@ from sklearn.preprocessing import OneHotEncoder
 
 from backend.app.database import DATA_DIR, database_connection
 from backend.app.services.dataset_service import load_dataset
+from backend.app.services import storage_service
 
 
 MODEL_DIR = DATA_DIR / "models"
@@ -44,6 +45,124 @@ class ModelArtifactError(RuntimeError):
 
 class ModelPredictionError(RuntimeError):
     """Raised when a saved model fails during prediction."""
+
+
+def _model_storage_key(owner_id: str, model_id: str) -> str:
+    """Build the only permitted storage key for a model."""
+    filename = f"{model_id}.joblib"
+    if storage_service.is_r2_enabled():
+        return f"models/{owner_id}/{filename}"
+    return filename
+
+
+def _validate_model_storage_key(
+    storage_key: str,
+    owner_id: str,
+    model_id: str,
+) -> str:
+    expected = _model_storage_key(owner_id, model_id)
+    if not isinstance(storage_key, str) or storage_key != expected:
+        raise FileNotFoundError("Model storage record is invalid.")
+    return expected
+
+
+def _save_model_artifact(
+    artifact: dict,
+    owner_id: str,
+    model_id: str,
+) -> str:
+    """Save a model locally or as an R2 object and return its storage key."""
+    storage_key = _model_storage_key(owner_id, model_id)
+
+    if storage_service.is_r2_enabled():
+        output = io.BytesIO()
+        joblib.dump(artifact, output)
+        storage_service.put_object(
+            storage_key,
+            output.getvalue(),
+            "application/octet-stream",
+        )
+    else:
+        MODEL_DIR.mkdir(parents=True, exist_ok=True)
+        joblib.dump(artifact, MODEL_DIR / storage_key)
+
+    return storage_key
+
+
+def _load_model_artifact(
+    storage_key: str,
+    owner_id: str,
+    model_id: str,
+):
+    """Load an owned model artifact without permitting arbitrary paths."""
+    storage_key = _validate_model_storage_key(
+        storage_key,
+        owner_id,
+        model_id,
+    )
+
+    if storage_service.is_r2_enabled():
+        try:
+            content = storage_service.get_object(storage_key)
+        except Exception as exc:
+            raise FileNotFoundError("Trained model was not found.") from exc
+        if not content:
+            raise FileNotFoundError("Trained model was not found.")
+        return joblib.load(io.BytesIO(content))
+
+    artifact_path = MODEL_DIR / storage_key
+    try:
+        artifact_path.resolve().relative_to(MODEL_DIR.resolve())
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise FileNotFoundError("Model storage record is invalid.") from exc
+
+    if not artifact_path.is_file():
+        raise FileNotFoundError("Trained model was not found.")
+
+    return joblib.load(artifact_path)
+
+
+def _read_model_artifact_bytes(
+    storage_key: str,
+    owner_id: str,
+    model_id: str,
+) -> bytes:
+    """Read an owned model artifact as bytes for downloads and packages."""
+    storage_key = _validate_model_storage_key(
+        storage_key,
+        owner_id,
+        model_id,
+    )
+
+    if storage_service.is_r2_enabled():
+        try:
+            content = storage_service.get_object(storage_key)
+        except Exception as exc:
+            raise FileNotFoundError("Trained model was not found.") from exc
+        if not content:
+            raise FileNotFoundError("Trained model was not found.")
+        return content
+
+    artifact_path = MODEL_DIR / storage_key
+    try:
+        artifact_path.resolve().relative_to(MODEL_DIR.resolve())
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise FileNotFoundError("Model storage record is invalid.") from exc
+
+    if not artifact_path.is_file():
+        raise FileNotFoundError("Trained model was not found.")
+    return artifact_path.read_bytes()
+
+
+def _delete_model_artifact(storage_key: str) -> None:
+    """Best-effort cleanup after a failed database insert."""
+    try:
+        if storage_service.is_r2_enabled():
+            storage_service.delete_object(storage_key)
+        else:
+            (MODEL_DIR / storage_key).unlink(missing_ok=True)
+    except Exception:
+        pass
 
 
 def _detect_task(target: pd.Series) -> str:
@@ -405,7 +524,6 @@ def train_model(
         classes = []
 
     model_id = str(uuid4())
-    MODEL_DIR.mkdir(parents=True, exist_ok=True)
 
     artifact = {
         "model": pipeline,
@@ -417,13 +535,14 @@ def train_model(
         "classes": classes,
     }
 
-    stored_filename = f"{model_id}.joblib"
-    artifact_path = MODEL_DIR / stored_filename
-    MODEL_DIR.mkdir(parents=True, exist_ok=True)
-
+    storage_key = _model_storage_key(owner_id, model_id)
     artifact_created = False
     try:
-        joblib.dump(artifact, artifact_path)
+        storage_key = _save_model_artifact(
+            artifact,
+            owner_id,
+            model_id,
+        )
         artifact_created = True
 
         with database_connection() as connection:
@@ -439,7 +558,7 @@ def train_model(
                     model_id,
                     owner_id,
                     dataset_id,
-                    stored_filename,
+                    storage_key,
                     type(estimator).__name__,
                     selected_task,
                     target_column,
@@ -448,7 +567,7 @@ def train_model(
             )
     except Exception:
         if artifact_created:
-            artifact_path.unlink(missing_ok=True)
+            _delete_model_artifact(storage_key)
         raise
 
     return {
@@ -494,21 +613,11 @@ def predict_model(
         raise FileNotFoundError("Trained model was not found.")
 
     storage_key = record["storage_key"]
-    if (
-        not isinstance(storage_key, str)
-        or Path(storage_key).name != storage_key
-        or Path(storage_key).suffix.lower() != ".joblib"
-    ):
-        raise FileNotFoundError("Model storage record is invalid.")
-
-    artifact_path = MODEL_DIR / storage_key
-    try:
-        artifact_path.resolve().relative_to(MODEL_DIR.resolve())
-    except (ValueError, OSError, RuntimeError) as exc:
-        raise FileNotFoundError("Model storage record is invalid.") from exc
-
-    if not artifact_path.is_file():
-        raise FileNotFoundError("Trained model was not found.")
+    _validate_model_storage_key(
+        storage_key,
+        owner_id,
+        normalized_id,
+    )
 
     if not rows:
         raise ValueError("At least one prediction row is required.")
@@ -517,7 +626,13 @@ def predict_model(
         raise ValueError("Each prediction row must be an object.")
 
     try:
-        artifact = joblib.load(artifact_path)
+        artifact = _load_model_artifact(
+            storage_key,
+            owner_id,
+            normalized_id,
+        )
+    except FileNotFoundError:
+        raise
     except Exception as exc:
         raise ModelArtifactError(
             "Saved model artifact is unavailable or invalid."
@@ -674,18 +789,27 @@ def get_model_export(owner_id: str, model_id: str) -> dict:
     if record is None:
         raise FileNotFoundError("Trained model was not found.")
 
-    storage_key = record["storage_key"]
-    if (
-        not isinstance(storage_key, str)
-        or Path(storage_key).name != storage_key
-        or Path(storage_key).suffix.lower() != ".joblib"
-    ):
-        raise FileNotFoundError("Model storage record is invalid.")
+    storage_key = _validate_model_storage_key(
+        record["storage_key"],
+        owner_id,
+        metadata["model_id"],
+    )
 
+    if storage_service.is_r2_enabled():
+        content = _read_model_artifact_bytes(
+            storage_key,
+            owner_id,
+            metadata["model_id"],
+        )
+        return {
+            "content": content,
+            "filename": f"model-{metadata['model_id']}.joblib",
+            "metadata": metadata,
+        }
+
+    artifact_path = MODEL_DIR / storage_key
     try:
-        model_dir = MODEL_DIR.resolve()
-        artifact_path = (MODEL_DIR / storage_key).resolve()
-        artifact_path.relative_to(model_dir)
+        artifact_path.resolve().relative_to(MODEL_DIR.resolve())
     except (ValueError, OSError, RuntimeError) as exc:
         raise FileNotFoundError("Model storage record is invalid.") from exc
 
@@ -959,7 +1083,11 @@ def _package_signature(metadata: dict, key: bytes) -> str:
 def export_model_package(owner_id: str, model_id: str) -> dict:
     """Build a signed .insightmodel ZIP package for an owned saved model."""
     export = get_model_export(owner_id=owner_id, model_id=model_id)
-    model_bytes = Path(export["path"]).read_bytes()
+    model_bytes = (
+        export["content"]
+        if "content" in export
+        else Path(export["path"]).read_bytes()
+    )
 
     if len(model_bytes) > MODEL_PACKAGE_MAX_BYTES:
         raise ValueError("Model artifact is too large to export.")
@@ -1176,13 +1304,15 @@ def import_model_package(owner_id: str, package_bytes: bytes) -> dict:
     artifact["model_id"] = imported_id
     artifact["dataset_id"] = None
 
-    MODEL_DIR.mkdir(parents=True, exist_ok=True)
-    storage_key = f"{imported_id}.joblib"
-    artifact_path = MODEL_DIR / storage_key
+    storage_key = _model_storage_key(owner_id, imported_id)
     artifact_created = False
 
     try:
-        joblib.dump(artifact, artifact_path)
+        storage_key = _save_model_artifact(
+            artifact,
+            owner_id,
+            imported_id,
+        )
         artifact_created = True
 
         with database_connection() as connection:
@@ -1207,7 +1337,7 @@ def import_model_package(owner_id: str, package_bytes: bytes) -> dict:
             )
     except Exception:
         if artifact_created:
-            artifact_path.unlink(missing_ok=True)
+            _delete_model_artifact(storage_key)
         raise
 
     return {
