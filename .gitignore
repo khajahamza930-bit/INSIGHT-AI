@@ -37,3 +37,7 @@ backups/
 
 # Local model-package signing secret
 data/model_signing.key
+
+# Playwright generated reports
+frontend/test-results/
+frontend/playwright-report/
