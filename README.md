@@ -1,202 +1,297 @@
 # INSIGHT AI
 
-**An Intelligent Data Analysis and Machine Learning Platform**
 
-INSIGHT AI is a project I developed to bring common data analysis and machine learning tasks into one application.
 
-When working with a dataset, we usually need different tools for data cleaning, visualization, model training, and prediction. I wanted to build an application where these tasks could be performed from a single interface without manually writing code for every step.
+An intelligent system for analysing data and performing machine learning.
 
-The application is built using React and FastAPI, with Python libraries handling data processing and machine learning.
 
-## What does it do?
 
-With INSIGHT AI, users can:
+Often when analysing data we require various tools to help with tasks such as data cleansing, plotting graphs and building and applying machine learning models.
 
-- Upload CSV and Excel datasets.
-- Preview datasets and explore their contents.
-- View statistical summaries and data distributions.
-- Find and handle missing values and duplicate records.
-- Convert column data types and handle outliers.
-- Train classification and regression models.
-- Check model performance using evaluation metrics.
-- Compare saved models and generate predictions.
-- Import and export signed model packages.
-- Manage datasets and models through individual user accounts.
 
-The application also includes a Windows desktop version.
 
-## Built With
+I set out to develop an application which combines all of these so that people can analyse data – without needing to write code for each operation.
 
-| Technology | How it is used |
-|---|---|
-| Python | Backend development |
-| FastAPI | API development |
-| React | Frontend |
-| Vite | Frontend development server and build |
-| Pandas and NumPy | Data processing |
-| Scikit-learn | Machine learning |
-| Recharts | Charts and visualization |
-| SQLite | Database |
-| Argon2 | Password hashing |
-| Joblib | Saving machine learning models |
-| pywebview | Desktop interface |
-| PyInstaller | Windows packaging |
 
-Cloudflare R2 is also supported as an optional object storage backend.
 
-## Running the Project Locally
+Python, FastAPI and React (amongst other tools) were used to develop this application.
 
-If you want to run INSIGHT AI on your computer, follow these steps.
 
-### 1. Clone the repository
+
+What Can You Do?
+
+
+
+Upload CSV and Excel files.
+
+Browse data.
+
+
+
+Plot graphs and obtain statistics relating to data.
+
+Identify and deal with empty data values.
+
+Delete duplicate entries.
+
+Alter data type for columns.
+
+Identify and process data ‘outliers’.
+
+Build machine learning models (for classification and regression).
+
+Assess performance of machine learning models (using a range of assessment criteria).
+
+Compare machine learning models.
+
+Make predictions.
+
+Import and export (signed) machine learning model files.
+
+Access and manage both data and machine learning models (via personal login details).
+
+
+
+There is also a Windows version of Insight AI.
+
+Technologies
+
+Technology Use
+
+——— ———————————————
+
+
+
+Python Backend
+
+FastAPI Develop APIs
+
+React Frontend
+
+Vite Frontend
+
+Pandas, NumPy Data
+
+Scikit-learn Machine learning
+
+Recharts Plotting
+
+SQLite Store data
+
+Argon2 Encrypt passwords
+
+Joblib Save machine learning models
+
+pywebview Create Windows application
+
+PyInstaller Package for Windows
+
+Cloudflare R2 can be used (where desired) to store data in the ‘cloud’.
+
+Running
+
+If you wish to run Insight AI then:
+
+1. Clone the code
 
 ```bash
+
+
+
 git clone https://github.com/khajahamza930-bit/INSIGHT-AI.git
+
 cd INSIGHT-AI
+
 ```
 
-### 2. Start the backend
+2. Set-up back-end
 
-Create a Python virtual environment:
+Set up a virtual environment:
 
 ```bash
+
 python -m venv .venv
+
 ```
 
-Activate it in Windows PowerShell:
+Activate this environment (in Windows Power Shell):
 
 ```powershell
+
 .\.venv\Scripts\Activate.ps1
+
 ```
 
-Install the dependencies:
+Install packages:
 
 ```bash
+
 python -m pip install -r requirements.txt
+
 ```
 
-Start the FastAPI server from the main project directory:
+Start the back-end:
 
 ```bash
+
 python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+
 ```
 
-The backend should now be available at `http://127.0.0.1:8000`.
+The back-end will be available at:
 
-You can check its status at:
+http://127.0.0.1:8000
 
-`http://127.0.0.1:8000/health`
+You can also access the API (to see details of the API) via:
 
-FastAPI's API documentation is available at:
+http://127.0.0.1:8000/docs
 
-`http://127.0.0.1:8000/docs`
+3. Set-up front-end
 
-### 3. Start the frontend
-
-Open another terminal and move into the frontend directory:
+In another terminal enter the command:
 
 ```bash
+
 cd frontend
+
 npm ci
+
 npm run dev
+
 ```
 
-Vite will show the local frontend address in the terminal. Open that address in your browser.
+Vite will display a URL – open this in a web browser.
 
-Keep both terminals running while using the development version.
+Leave both terminals open whilst using Insight AI.
 
-## Windows Desktop Version
+Windows
 
-I also worked on packaging INSIGHT AI as a Windows desktop application.
+I have also produced a Windows version of Insight AI.
 
-The desktop version uses pywebview for the application window and starts its own local FastAPI backend. This means users do not need to manually start the frontend and backend development servers.
+This automatically starts a local back-end – so there is no need for users to separately start both the back-end and front-end.
 
-To run a packaged version:
+To run Insight AI (on Windows):
 
-1. Extract the Windows ZIP package.
-2. Open the extracted application folder.
-3. Run `INSIGHT-AI.exe`.
+Unzip the Windows file.
 
-The application uses the following location for its desktop data:
+Double click on the folder that was unzipped.
+
+Click on INSIGHT-AI.exe to run the application.
+
+Application data is saved to:
 
 ```text
+
 %LOCALAPPDATA%\INSIGHT-AI\data
+
 ```
 
-The distribution is folder-based, so the EXE must stay with its supporting application files.
+Note that this application uses a ‘folder based’ approach – so ensure that the .exe file remains with any associated files.
 
-## Running Tests
+Testing
 
-Backend tests:
+Back-end testing can be performed by entering the command:
 
 ```bash
+
 python -m pytest tests -q
+
 ```
 
-Frontend lint:
+Front-end code can be tested by entering:
 
 ```bash
+
 cd frontend
+
 npm run lint
+
 ```
 
-Frontend production build:
+To generate a front-end version suitable for production use enter:
 
 ```bash
+
 npm run build
+
 ```
 
-The frontend also contains a Playwright end-to-end test script:
+End-to-end testing can be performed by entering:
 
 ```bash
+
 npm run test:e2e
+
 ```
 
-## Deployment
+Deployment
 
-The deployment instructions are available in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+Information on how to deploy Insight AI can be found in docs/DEPLOYMENT.md.
 
-That document explains environment configuration, persistent storage, CORS, authentication cookies, HTTPS, and model signing keys.
+This provides details regarding how to configure the application, store data, implement user logins and enable secure HTTPS connections (amongst other deployment related details).
 
-One important thing to understand before deployment is that the default SQLite setup is intended for a single backend instance with persistent local storage. Running multiple backend instances against an ordinary shared network filesystem is not recommended.
-
-Production deployments also need correctly configured storage, HTTPS, and application secrets.
-
-## Project Structure
+Structure
 
 ```text
+
 INSIGHT-AI/
+
 │
+
 ├── backend/
-│   └── app/
-│       ├── services/
-│       ├── main.py
-│       └── database.py
+
+│ └── app/
+
+│ ├── services/
+
+│ ├── main.py
+
+│ └── database.py
+
 │
+
 ├── frontend/
-│   ├── src/
-│   └── package.json
+
+│ ├── src/
+
+│ └── package.json
+
 │
+
 ├── desktop/
-│   ├── launcher.py
-│   ├── INSIGHT-AI.spec
-│   └── INSIGHT-AI-release.spec
+
+│ ├── launcher.py
+
+│ ├── INSIGHT-AI.spec
+
+│ └── INSIGHT-AI-release.spec
+
 │
+
 ├── docs/
-│   └── DEPLOYMENT.md
+
+│ └── DEPLOYMENT.md
+
 │
+
 ├── tests/
+
 │
+
 ├── requirements.txt
+
 └── README.md
+
 ```
 
-## A Note About the Project
+About
 
-INSIGHT AI is a project I am developing as part of my learning and portfolio work in Computer Science and Artificial Intelligence.
+Hello! My name is Hamza. I am currently studying B.Tech Computer Science & Engineering (specialising in Artificial Intelligence and Machine Learning).
 
-Building it has involved working with frontend development, backend APIs, databases, authentication, data processing, machine learning, testing, and desktop application packaging.
+Like to learn about, and develop, new software. Insight AI is one such development – allowing me to use a range of tools including Python, React, FastAPI, databases and machine learning.
 
-There is still room to improve, and I plan to keep working on its reliability, usability, and deployment.
+Continually, I am developing my knowledge and abilities – largely through undertaking projects such as this.
 
-**Repository:** https://github.com/khajahamza930-bit/INSIGHT-AI
+GitHub: @khajahamza930-bit
+
+Project: https://github.com/khajahamza930-bit/INSIGHT-AI
