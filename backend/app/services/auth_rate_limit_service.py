@@ -1,4 +1,4 @@
-"""SQLite-backed rate limiting for authentication endpoints."""
+"""Database-independent atomic rate limiting for authentication endpoints."""
 
 import hashlib
 import os
@@ -59,8 +59,6 @@ def consume_auth_attempt(
     ).hexdigest()
 
     with database_connection() as connection:
-        connection.execute("BEGIN IMMEDIATE")
-
         # Remove records whose configured rate-limit windows have expired.
         connection.execute(
             """
@@ -74,42 +72,43 @@ def consume_auth_attempt(
             ),
         )
 
+        # Atomic upsert prevents concurrent requests from bypassing the limit.
         row = connection.execute(
             """
-            SELECT window_start, request_count
-            FROM auth_rate_limits
-            WHERE scope = ? AND client_key = ?
+            INSERT INTO auth_rate_limits
+                (scope, client_key, window_start, request_count)
+            VALUES (?, ?, ?, 1)
+            ON CONFLICT(scope, client_key) DO UPDATE SET
+                window_start = CASE
+                    WHEN auth_rate_limits.window_start + ? <= ?
+                    THEN excluded.window_start
+                    ELSE auth_rate_limits.window_start
+                END,
+                request_count = CASE
+                    WHEN auth_rate_limits.window_start + ? <= ?
+                    THEN 1
+                    WHEN auth_rate_limits.request_count <= ?
+                    THEN auth_rate_limits.request_count + 1
+                    ELSE auth_rate_limits.request_count
+                END
+            RETURNING window_start, request_count
             """,
-            (scope, client_key),
+            (
+                scope,
+                client_key,
+                current_time,
+                window_seconds,
+                current_time,
+                window_seconds,
+                current_time,
+                limit,
+            ),
         ).fetchone()
 
-        if row is None or current_time - row["window_start"] >= window_seconds:
-            connection.execute(
-                """
-                INSERT INTO auth_rate_limits
-                    (scope, client_key, window_start, request_count)
-                VALUES (?, ?, ?, 1)
-                ON CONFLICT(scope, client_key) DO UPDATE SET
-                    window_start = excluded.window_start,
-                    request_count = 1
-                """,
-                (scope, client_key, current_time),
-            )
-            return None
-
-        if row["request_count"] >= limit:
-            return max(
-                1,
-                row["window_start"] + window_seconds - current_time,
-            )
-
-        connection.execute(
-            """
-            UPDATE auth_rate_limits
-            SET request_count = request_count + 1
-            WHERE scope = ? AND client_key = ?
-            """,
-            (scope, client_key),
+    if row["request_count"] > limit:
+        return max(
+            1,
+            row["window_start"] + window_seconds - current_time,
         )
 
     return None

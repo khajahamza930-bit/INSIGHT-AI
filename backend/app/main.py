@@ -1,5 +1,6 @@
 import hmac
 import os
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -7,6 +8,7 @@ from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
@@ -25,6 +27,7 @@ from backend.app.services.auth_service import (
 from backend.app.services.dataset_service import (
     MAX_UPLOAD_BYTES,
     get_column_distribution,
+    get_dataset_download,
     get_eda_report,
     get_preview,
     list_datasets,
@@ -34,7 +37,6 @@ from backend.app.services.dataset_service import (
 from backend.app.services.cleaning_service import (
     clean_dataset,
     get_cleaning_suggestions,
-    get_download_path,
     preview_cleaning,
 )
 from backend.app.services.ml_service import (
@@ -152,6 +154,33 @@ for origin in CORS_ORIGINS:
             f"Invalid INSIGHT_AI_CORS_ORIGINS entry: {origin!r}"
         )
 
+_default_allowed_hosts = "localhost,127.0.0.1,testserver"
+ALLOWED_HOSTS = [
+    host.strip().lower()
+    for host in os.environ.get(
+        "INSIGHT_AI_ALLOWED_HOSTS",
+        _default_allowed_hosts,
+    ).split(",")
+    if host.strip()
+]
+
+if not ALLOWED_HOSTS:
+    raise RuntimeError(
+        "INSIGHT_AI_ALLOWED_HOSTS must contain at least one hostname."
+    )
+
+_hostname_pattern = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    r"(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+)
+
+for host in ALLOWED_HOSTS:
+    if host == "*" or not _hostname_pattern.fullmatch(host):
+        raise RuntimeError(
+            f"Invalid INSIGHT_AI_ALLOWED_HOSTS entry: {host!r}. "
+            "Use exact hostnames without schemes, paths, ports, or wildcards."
+        )
+
 SESSION_COOKIE_NAME = "insight_session"
 CSRF_COOKIE_NAME = "insight_csrf"
 
@@ -169,6 +198,11 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Accept", "Content-Type", "X-CSRF-Token"],
+)
+
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=ALLOWED_HOSTS,
 )
 
 
@@ -358,6 +392,18 @@ def logout(
     return response
 
 
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault(
+        "Referrer-Policy",
+        "strict-origin-when-cross-origin",
+    )
+    return response
+
+
 @app.get("/health")
 def health_check():
     return {
@@ -523,7 +569,7 @@ def download_dataset(
     user: dict = Depends(get_current_user),
 ):
     try:
-        path = get_download_path(
+        download = get_dataset_download(
             dataset_id,
             owner_id=user["id"],
         )
@@ -532,15 +578,14 @@ def download_dataset(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    media_type = (
-        "text/csv"
-        if path.suffix.lower() == ".csv"
-        else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    )
-    return FileResponse(
-        path,
-        media_type=media_type,
-        filename=f"dataset_{dataset_id}{path.suffix.lower()}",
+    return Response(
+        content=download["content"],
+        media_type=download["media_type"],
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{download["filename"]}"'
+            )
+        },
     )
 
 
@@ -582,6 +627,16 @@ def download_saved_model(
             owner_id=user["id"],
             model_id=model_id,
         )
+        if "content" in export:
+            return Response(
+                content=export["content"],
+                media_type="application/octet-stream",
+                headers={
+                    "Content-Disposition": (
+                        f'attachment; filename="{export["filename"]}"'
+                    )
+                },
+            )
         return FileResponse(
             path=export["path"],
             media_type="application/octet-stream",

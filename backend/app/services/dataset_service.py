@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import pandas as pd
 
 from backend.app.database import DATA_DIR, database_connection
+from backend.app.services import storage_service
 
 
 UPLOAD_DIR = DATA_DIR / "uploads"
@@ -63,16 +64,32 @@ def _persist_dataset(
 
     dataset_id = str(uuid4())
     stored_filename = f"{dataset_id}{extension}"
+    use_r2 = storage_service.is_r2_enabled()
+    storage_key = (
+        f"datasets/{owner_id}/{stored_filename}"
+        if use_r2
+        else stored_filename
+    )
     destination = UPLOAD_DIR / stored_filename
     temporary = UPLOAD_DIR / f".{stored_filename}.tmp"
 
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     destination_created = False
+    object_created = False
 
     try:
-        temporary.write_bytes(content)
-        os.replace(temporary, destination)
-        destination_created = True
+        if use_r2:
+            content_type = (
+                "text/csv"
+                if extension == ".csv"
+                else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            )
+            storage_service.put_object(storage_key, content, content_type)
+            object_created = True
+        else:
+            UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+            temporary.write_bytes(content)
+            os.replace(temporary, destination)
+            destination_created = True
 
         with database_connection() as connection:
             connection.execute(
@@ -87,7 +104,7 @@ def _persist_dataset(
                     dataset_id,
                     owner_id,
                     Path(filename).name,
-                    stored_filename,
+                    storage_key,
                     extension.lstrip("."),
                     len(content),
                     int(dataframe.shape[0]),
@@ -97,9 +114,15 @@ def _persist_dataset(
     except Exception:
         if destination_created:
             destination.unlink(missing_ok=True)
+        if object_created:
+            try:
+                storage_service.delete_object(storage_key)
+            except Exception:
+                pass
         raise
     finally:
-        temporary.unlink(missing_ok=True)
+        if not use_r2:
+            temporary.unlink(missing_ok=True)
 
     return {
         "dataset_id": dataset_id,
@@ -176,27 +199,45 @@ def list_datasets(owner_id: str) -> list[dict]:
         ).fetchall()
 
     available = []
+    use_r2 = storage_service.is_r2_enabled()
     upload_root = UPLOAD_DIR.resolve()
 
     for record in records:
         storage_key = record["storage_key"]
 
-        if (
-            not isinstance(storage_key, str)
-            or Path(storage_key).name != storage_key
-            or Path(storage_key).suffix.lower() not in ALLOWED_EXTENSIONS
-        ):
+        if not isinstance(storage_key, str):
             continue
 
-        path = UPLOAD_DIR / storage_key
+        if use_r2:
+            expected_prefix = f"datasets/{owner_id}/"
+            if (
+                not storage_key.startswith(expected_prefix)
+                or "\\" in storage_key
+                or any(part in {"", ".", ".."} for part in storage_key.split("/"))
+                or Path(storage_key).suffix.lower() not in ALLOWED_EXTENSIONS
+            ):
+                continue
+            try:
+                if not storage_service.object_exists(storage_key):
+                    continue
+            except Exception:
+                continue
+        else:
+            if (
+                Path(storage_key).name != storage_key
+                or Path(storage_key).suffix.lower() not in ALLOWED_EXTENSIONS
+            ):
+                continue
 
-        try:
-            path.resolve().relative_to(upload_root)
-        except (ValueError, OSError, RuntimeError):
-            continue
+            path = UPLOAD_DIR / storage_key
 
-        if not path.is_file():
-            continue
+            try:
+                path.resolve().relative_to(upload_root)
+            except (ValueError, OSError, RuntimeError):
+                continue
+
+            if not path.is_file():
+                continue
 
         available.append({
             "dataset_id": record["id"],
@@ -211,7 +252,7 @@ def list_datasets(owner_id: str) -> list[dict]:
     return available
 
 
-def get_dataset_path(dataset_id: str, owner_id: str) -> Path:
+def get_dataset_record(dataset_id: str, owner_id: str) -> dict:
     try:
         safe_id = str(UUID(dataset_id))
     except (ValueError, TypeError, AttributeError) as exc:
@@ -223,7 +264,8 @@ def get_dataset_path(dataset_id: str, owner_id: str) -> Path:
     with database_connection() as connection:
         record = connection.execute(
             """
-            SELECT storage_key
+            SELECT id, owner_id, original_filename, storage_key, file_type,
+                   size_bytes, row_count, column_count, created_at
             FROM datasets
             WHERE id = ? AND owner_id = ?
             """,
@@ -233,16 +275,41 @@ def get_dataset_path(dataset_id: str, owner_id: str) -> Path:
     if record is None:
         raise FileNotFoundError("Dataset not found.")
 
-    storage_key = record["storage_key"]
+    result = dict(record)
+    storage_key = result["storage_key"]
+    extension = Path(result["original_filename"]).suffix.lower()
 
-    if (
+    if extension not in ALLOWED_EXTENSIONS:
+        raise FileNotFoundError("Dataset storage record is invalid.")
+
+    if storage_service.is_r2_enabled():
+        expected_prefix = f"datasets/{owner_id}/"
+        if (
+            not isinstance(storage_key, str)
+            or not storage_key.startswith(expected_prefix)
+            or "\\" in storage_key
+            or any(part in {"", ".", ".."} for part in storage_key.split("/"))
+            or Path(storage_key).suffix.lower() != extension
+        ):
+            raise FileNotFoundError("Dataset storage record is invalid.")
+    elif (
         not isinstance(storage_key, str)
         or Path(storage_key).name != storage_key
-        or Path(storage_key).suffix.lower() not in ALLOWED_EXTENSIONS
+        or Path(storage_key).suffix.lower() != extension
     ):
         raise FileNotFoundError("Dataset storage record is invalid.")
 
-    path = UPLOAD_DIR / storage_key
+    return result
+
+
+def get_dataset_path(dataset_id: str, owner_id: str) -> Path:
+    if storage_service.is_r2_enabled():
+        raise ValueError(
+            "A local filesystem path is unavailable for cloud-stored datasets."
+        )
+
+    record = get_dataset_record(dataset_id, owner_id)
+    path = UPLOAD_DIR / record["storage_key"]
 
     try:
         path.resolve().relative_to(UPLOAD_DIR.resolve())
@@ -255,13 +322,52 @@ def get_dataset_path(dataset_id: str, owner_id: str) -> Path:
     return path
 
 
-def load_dataset(dataset_id: str, owner_id: str) -> pd.DataFrame:
-    path = get_dataset_path(dataset_id, owner_id)
+def get_dataset_content(dataset_id: str, owner_id: str) -> bytes:
+    record = get_dataset_record(dataset_id, owner_id)
 
     try:
-        return _read_dataframe(path.read_bytes(), path.suffix.lower())
+        if storage_service.is_r2_enabled():
+            content = storage_service.get_object(record["storage_key"])
+        else:
+            content = get_dataset_path(dataset_id, owner_id).read_bytes()
+    except FileNotFoundError:
+        raise
+    except Exception as exc:
+        raise FileNotFoundError("Dataset file not found.") from exc
+
+    if not content:
+        raise ValueError("Stored dataset is empty.")
+
+    return content
+
+
+def load_dataset(dataset_id: str, owner_id: str) -> pd.DataFrame:
+    record = get_dataset_record(dataset_id, owner_id)
+    extension = Path(record["original_filename"]).suffix.lower()
+
+    try:
+        return _read_dataframe(
+            get_dataset_content(dataset_id, owner_id),
+            extension,
+        )
     except Exception as exc:
         raise ValueError(f"Could not read the stored dataset: {exc}") from exc
+
+
+def get_dataset_download(dataset_id: str, owner_id: str) -> dict:
+    record = get_dataset_record(dataset_id, owner_id)
+    extension = Path(record["original_filename"]).suffix.lower()
+    media_type = (
+        "text/csv"
+        if extension == ".csv"
+        else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    return {
+        "content": get_dataset_content(dataset_id, owner_id),
+        "filename": f"dataset_{record['id']}{extension}",
+        "media_type": media_type,
+    }
+
 
 
 def get_preview(

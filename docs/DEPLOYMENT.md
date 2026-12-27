@@ -45,6 +45,7 @@ Configure these variables in the hosting platform's environment settings:
 - INSIGHT_AI_DATA_DIR: persistent writable data directory.
 - INSIGHT_AI_DB_PATH: optional explicit database path.
 - INSIGHT_AI_CORS_ORIGINS: exact frontend origin or comma-separated origins.
+- INSIGHT_AI_ALLOWED_HOSTS: exact backend hostname(s), comma-separated; configure the public backend domain in production.
 - INSIGHT_AI_COOKIE_SECURE: true in HTTPS production.
 - INSIGHT_AI_COOKIE_SAMESITE: none for cross-site frontend/backend deployments.
 - INSIGHT_AI_MODEL_SIGNING_KEY: private signing secret of at least 32 bytes.
@@ -80,6 +81,7 @@ VITE_API_URL is embedded into the frontend build. Rebuild after changing it.
 ## 6. CORS and Authentication Cookies
 
 Set INSIGHT_AI_CORS_ORIGINS to the exact frontend origin.
+Set INSIGHT_AI_ALLOWED_HOSTS to the exact public backend hostname(s). Do not use wildcards or include schemes and ports.
 Do not use a wildcard origin with credentialed requests.
 
 For separate cross-site frontend and backend domains, use HTTPS and configure:
@@ -90,6 +92,32 @@ For separate cross-site frontend and backend domains, use HTTPS and configure:
 SameSite=None requires Secure cookies.
 For same-site subdomains, SameSite=Lax may be appropriate.
 Restart the backend after changing environment variables.
+
+### HTTPS and Reverse Proxy
+
+In production, terminate TLS at the hosting platform or its trusted
+reverse proxy. Configure that layer to redirect HTTP requests to HTTPS
+and renew TLS certificates.
+
+The backend should receive traffic through the hosting platform's
+intended private or proxied connection. Do not expose an unprotected
+backend endpoint publicly when the deployment architecture provides
+a private connection.
+
+The application does not currently enable HTTPS redirect middleware
+or trust forwarded proxy headers. This is intentional: proxy behaviour
+and trusted proxy addresses differ between hosting providers. Do not
+enable proxy-header trust for arbitrary clients.
+
+Authentication rate limiting currently uses the direct connection
+address (`request.client.host`). Behind a reverse proxy, multiple
+visitors may therefore share the proxy's rate-limit identity. Before
+enabling proxy-aware client IP handling, configure the actual trusted
+proxy addresses and ensure the proxy overwrites forwarded headers
+rather than accepting client-supplied values.
+
+Verify that the public frontend and backend are both accessible only
+through HTTPS, and that Secure cookies are enabled in production.
 
 ## 7. Model Signing Key
 

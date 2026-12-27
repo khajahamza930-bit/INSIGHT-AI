@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -170,8 +170,15 @@ def _open_connection(db_path: Path) -> sqlite3.Connection:
 @contextmanager
 def database_connection(
     db_path: str | Path | None = None,
-) -> Iterator[sqlite3.Connection]:
-    """Provide a connection with automatic commit, rollback and close."""
+) -> Iterator[Any]:
+    """Provide a connection to the explicitly selected database backend."""
+    if db_path is None and os.environ.get("INSIGHT_AI_DATABASE_URL", "").strip():
+        from backend.app.postgres_database import postgres_connection
+
+        with postgres_connection() as connection:
+            yield connection
+        return
+
     path = get_database_path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -530,8 +537,14 @@ def _migrate_v3_to_v4(
 
 def initialize_database(
     db_path: str | Path | None = None,
-) -> Path:
-    """Create the current schema or safely migrate a supported version."""
+) -> Path | None:
+    """Initialize the explicitly selected database backend."""
+    if db_path is None and os.environ.get("INSIGHT_AI_DATABASE_URL", "").strip():
+        from backend.app.postgres_database import initialize_postgres_database
+
+        initialize_postgres_database()
+        return None
+
     path = get_database_path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
 
